@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::fmt::Display;
 
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::terminal::NoTerminalStats;
@@ -245,6 +246,31 @@ impl<A, D> SearchOutput<A, D> {
         }
     }
 
+    /// 创建带终局多维统计且由调用方显式指定最优动作下标的搜索输出
+    ///
+    /// 用于仅在存活集内裁决的场景（如 SH），避免已淘汰候选被选为最优动作。
+    pub fn with_terminals_and_best(
+        actions: Vec<A>,
+        action_results: Vec<ActionResult>,
+        terminal_results: Vec<D>,
+        radical_factor: f64,
+        best_action_idx: usize,
+    ) -> Result<Self> {
+        ensure!(
+            best_action_idx < action_results.len(),
+            "best_action_idx ({best_action_idx}) 超出候选数 ({})",
+            action_results.len()
+        );
+        Ok(Self {
+            actions,
+            action_results,
+            terminal_results,
+            best_action_idx,
+            radical_factor,
+            ordered_rollouts: None,
+        })
+    }
+
     /// 获取最优动作
     pub fn best_action(&self) -> &A {
         &self.actions[self.best_action_idx]
@@ -351,5 +377,34 @@ mod tests {
         assert_eq!(*out.best_action(), "high");
         assert_eq!(out.best_result().mean(), 90.0);
         assert_eq!(out.terminal_results.len(), out.actions.len());
+    }
+
+    /// 层1：`with_terminals_and_best` 尊重显式下标，越界时报错
+    #[test]
+    fn test_with_terminals_and_best() -> Result<()> {
+        let mut low = ActionResult::new();
+        low.add(10.0);
+        let mut high = ActionResult::new();
+        high.add(90.0);
+
+        let out = SearchOutput::with_terminals_and_best(
+            vec!["low", "high"],
+            vec![low.clone(), high.clone()],
+            vec![NoTerminalStats, NoTerminalStats],
+            0.0,
+            0,
+        )?;
+        assert_eq!(out.best_action_idx, 0);
+        assert_eq!(*out.best_action(), "low");
+
+        let oob = SearchOutput::with_terminals_and_best(
+            vec!["low", "high"],
+            vec![low, high],
+            vec![NoTerminalStats, NoTerminalStats],
+            0.0,
+            2,
+        );
+        assert!(oob.is_err(), "越界的 best_action_idx 必须报错");
+        Ok(())
     }
 }
