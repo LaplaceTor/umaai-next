@@ -5,6 +5,35 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 搜索样本分配方案（默认 [`SearchScheme::Ucb`]，保持历史剧本逐位不变）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SearchScheme {
+    /// 既有 UCB / 均匀分配路径（由 `use_ucb` 控制）
+    #[default]
+    Ucb,
+    /// 固定组 CRN 配对 Successive Halving / Racing
+    Sh {
+        /// 终局两名候选各自的目标样本数（如 4096）
+        target_n: usize,
+        /// 淘汰置信保留阈值（边界差距 `< eliminate_z * indep_se` 时多保留一位，默认 `1.0`）
+        eliminate_z: f64,
+        /// 决赛两名候选配对翻转门限（仅均值护栏开启时生效；挑战者需超领先者 `final_z * paired_se`，默认 `1.5`）
+        final_z: f64,
+    },
+}
+
+impl SearchScheme {
+    /// 以推荐常数构造 SH 方案（`eliminate_z = 1.0`，`final_z = 1.5`）
+    pub const fn sh(target_n: usize) -> Self {
+        Self::Sh {
+            target_n,
+            eliminate_z: 1.0,
+            final_z: 1.5,
+        }
+    }
+}
+
 /// 搜索配置
 ///
 /// 字段分三类：预算（`search_n` / `max_depth` / `group_size`）、评分口径
@@ -59,6 +88,10 @@ pub struct SearchConfig {
     /// 搜索评分的 PT 项乘本值：`1.0` = 不偏 PT，`2.0` = 既有定档。归配置层，
     /// 剧本用自身注入的数值构造，内核不读全局配置。
     pub pt_favor_rate: f64,
+
+    /// 搜索样本分配方案（默认 [`SearchScheme::Ucb`]，旧配置文件缺省时保持既有行为）
+    #[serde(default)]
+    pub scheme: SearchScheme,
 }
 
 impl Default for SearchConfig {
@@ -73,6 +106,7 @@ impl Default for SearchConfig {
             expected_search_stdev: 2200.0,
             record_ordered_rollouts: false,
             pt_favor_rate: 2.0,
+            scheme: SearchScheme::Ucb,
         }
     }
 }
@@ -131,6 +165,12 @@ impl SearchConfig {
         self.pt_favor_rate = rate;
         self
     }
+
+    /// 设置搜索样本分配方案
+    pub fn with_scheme(mut self, scheme: SearchScheme) -> Self {
+        self.scheme = scheme;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +188,7 @@ mod tests {
         assert_eq!(c.expected_search_stdev, 2200.0);
         assert_eq!(c.pt_favor_rate, 2.0);
         assert!(!c.record_ordered_rollouts);
+        assert_eq!(c.scheme, SearchScheme::Ucb);
     }
 
     /// 层1：builder 逐字段生效
@@ -160,12 +201,21 @@ mod tests {
             .with_search_group_size(2)
             .with_radical_factor_max(10.0)
             .with_pt_favor_rate(1.0)
-            .with_record_ordered_rollouts(true);
+            .with_record_ordered_rollouts(true)
+            .with_scheme(SearchScheme::sh(4096));
         assert_eq!(c.search_n, 8);
         assert!(!c.use_ucb);
         assert_eq!(c.search_group_size, 2);
         assert_eq!(c.radical_factor_max, 10.0);
         assert_eq!(c.pt_favor_rate, 1.0);
         assert!(c.record_ordered_rollouts);
+        assert_eq!(
+            c.scheme,
+            SearchScheme::Sh {
+                target_n: 4096,
+                eliminate_z: 1.0,
+                final_z: 1.5,
+            }
+        );
     }
 }

@@ -15,8 +15,8 @@ pub mod terminal;
 
 pub use par::supported as parallel_supported;
 
-pub use config::SearchConfig;
-pub use flat_search::{FlatSearch, SearchProbe};
+pub use config::{SearchConfig, SearchScheme};
+pub use flat_search::{FlatSearch, SearchProbe, ShRanking, ShRoundView};
 pub use result::{ActionResult, OrderedRollouts, ScoreEntry, SearchOutput};
 pub use searchable::FlatSearchGame;
 pub use terminal::{NamedMetricRef, NoTerminal, NoTerminalStats, RolloutOutcome, TerminalRecord, TerminalStats};
