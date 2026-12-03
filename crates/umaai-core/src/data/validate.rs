@@ -56,6 +56,26 @@ pub fn validate(data: &Data) -> UmaResult<()> {
                 ));
             }
         }
+        for (name, values, expect) in [
+            ("properGround", &uma.proper_ground, 2),
+            ("properDistance", &uma.proper_distance, 4),
+        ] {
+            if values.is_empty() {
+                continue;
+            }
+            if values.len() != expect {
+                return Err(field(
+                    format!("umaDB.json/{id}/{name}"),
+                    format!("长度 {} 应为 {expect}", values.len()),
+                ));
+            }
+            if let Some(bad) = values.iter().find(|v| !(1..=8).contains(*v)) {
+                return Err(field(
+                    format!("umaDB.json/{id}/{name}"),
+                    format!("适性取值 {bad} 应为 1–8（G–S）"),
+                ));
+            }
+        }
         for fr in &uma.free_races {
             if fr.start_turn > fr.end_turn {
                 return Err(field(

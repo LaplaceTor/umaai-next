@@ -64,6 +64,12 @@ pub struct UmaData {
     pub races: Vec<i32>,
     /// 自由比赛区间
     pub free_races: Vec<FreeRaceData>,
+    /// 场地适性 `[草, 泥]`（协议原值 1–8 = G–S）；空 = 数据未提供
+    #[serde(default)]
+    pub proper_ground: Vec<i32>,
+    /// 距离适性 `[短, 英里, 中, 长]`（协议原值 1–8 = G–S）；空 = 数据未提供
+    #[serde(default)]
+    pub proper_distance: Vec<i32>,
     /// 特殊生涯赛程说明；无则 `None`
     #[serde(default)]
     pub race_note: Option<String>,
@@ -98,6 +104,8 @@ mod tests {
             five_status_initial: [0; 5],
             races: vec![],
             free_races: vec![],
+            proper_ground: vec![],
+            proper_distance: vec![],
             race_note: None,
         };
         assert_eq!(u.short_name(), "特别周");
@@ -117,6 +125,8 @@ mod tests {
             five_status_initial: [0; 5],
             races: races.clone(),
             free_races: vec![],
+            proper_ground: vec![],
+            proper_distance: vec![],
             race_note: None,
         };
         let mask = u.zip_races().unwrap();

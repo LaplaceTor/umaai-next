@@ -2,6 +2,9 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2026-12-03
+- `UmaData` 新增马娘场地 / 距离适性字段（`proper_ground` 草·泥、`proper_distance` 短·英里·中·长），协议原值 1–8 = G–S，缺失为空数组；`validate` 校验长度与取值范围
+
 ## 2026-11-18
 - 移除合并残留的 `docs/issues.md`（上游文档 overhaul 已废除该文件）：帧人员级字段分层与帧卡组 `cardId` 合并值并入 `mechanism.md`，状态位结算归属与「换种子 = 规则主种子」并入 `ARCHITECTURE.md`，搜索根取决策点并入 `tests_overview.md`
 - 运气分改为「调用方逐次传值 + 剧本基准」：新增 `LuckBaseline` trait（`baseline_delta`）与 `NoBaseline`，`LuckScorer::attach` 接收 `value` 与 `baseline`，不再用 `bonus` 换算式（显示分投影 `to_display` 保留）
