@@ -6,9 +6,9 @@ use anyhow::{Result, anyhow};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use umaai_core::gamedata::ActionValue;
-use umaai_core::{Data, Ill};
+use umaai_core::{Data, FriendEventKey, Ill, SystemEventKey};
 
-use super::BaseGame;
+use super::{BaseGame, QueuedEvent};
 use crate::game::ActionEnum;
 
 /// 基础动作枚举（剧本动作的公共子集）
@@ -95,9 +95,12 @@ impl BaseAction {
         }
         if which < 5 {
             // 归属在结算时按友人身份定位（`BasicGame::apply_event`）：动作层拿不到人头容器
-            let event = Data::get()?.events.friend_events[&(1 + which).to_string()].clone();
+            let key = FriendEventKey::outing_step(which).ok_or_else(|| anyhow!("友人出行越界: {which}"))?;
+            let event = Data::get()?
+                .friend_event_fast(key)
+                .ok_or_else(|| anyhow!("缺少友人出行事件 {}", key.as_str()))?;
             game.friend.out_used[which] = true;
-            game.unresolved_events.push(event);
+            game.unresolved_events.push(QueuedEvent::from_static(event));
             Ok(())
         } else {
             Err(anyhow!("友人出行越界: {which}"))
@@ -106,13 +109,16 @@ impl BaseAction {
 
     /// 普通出行动作（随机 1-3 档事件；24 回合后可顺带抓娃娃）
     pub fn do_normal_outing(game: &mut BaseGame, rng: &mut impl Rng) -> Result<()> {
-        let event_name = format!("normal_outing_{}", rng.random_range(1..=3));
+        let data = Data::get()?;
+        let tier = rng.random_range(1..=3);
+        let key = SystemEventKey::normal_outing(tier).ok_or_else(|| anyhow!("普通出行档位越界: {tier}"))?;
         game.unresolved_events
-            .push(Data::get()?.system_event(&event_name)?.clone());
+            .push(QueuedEvent::from_static(data.system_event_fast(key)?));
         // 抓娃娃
-        if game.turn >= 24 && !game.uma.flags.doll && rng.random_bool(Data::get()?.event_prob("doll")?) {
-            game.unresolved_events
-                .push(Data::get()?.system_event("normal_outing_doll")?.clone());
+        if game.turn >= 24 && !game.uma.flags.doll && rng.random_bool(data.event_prob("doll")?) {
+            game.unresolved_events.push(QueuedEvent::from_static(
+                data.system_event_fast(SystemEventKey::NormalOutingDoll)?,
+            ));
             game.uma.flags.doll = true;
         }
 

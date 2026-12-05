@@ -9,6 +9,7 @@ pub mod basic;
 pub mod distribution;
 pub mod event_counts;
 pub mod person;
+pub mod queued_event;
 pub mod stage;
 
 use std::sync::Arc;
@@ -19,12 +20,13 @@ use rand::Rng;
 use rand::seq::IndexedRandom;
 use umaai_core::gamedata::{ActionValue, ChoiceResult, EventChoice, EventData, ExtraStatus, TriggerType};
 use umaai_core::rng::{EventRng, StreamTag, TurnFixedRng};
-use umaai_core::{Array5, AttributeArray, Data, diag, split_status};
+use umaai_core::{Array5, AttributeArray, Data, FriendEventKey, SystemEventKey, diag, split_status};
 
 pub use action::*;
 pub use distribution::{TRAIN_SLOT_CAP, TrainDistribution, TrainSlot};
 pub use event_counts::EventCounts;
 pub use person::*;
+pub use queued_event::{HINT_EVENT_ID, QueuedEvent};
 pub use stage::BasicStage;
 
 use crate::game::{FriendOutState, FriendState, InheritInfo, SupportCard, Uma};
@@ -66,7 +68,7 @@ pub struct BaseGame {
     /// 已经触发的事件id和次数
     pub events: EventCounts,
     /// 本回合内还没触发的事件(Hint, 点击友人等)
-    pub unresolved_events: Vec<EventData>,
+    pub unresolved_events: Vec<QueuedEvent>,
     /// 最近一次训练的训练下标（0–4）；[`ExtraStatus::LastTrain`] 结算用，未训练过为 `None`
     ///
     /// 只有训练后事件（失败 / 加练 / 追加稽古等）会消费 `LastTrain` 效果，因此隐含**同回合**语义；
@@ -165,23 +167,24 @@ impl BaseGame {
     /// 全部乘算（含随机属性等额外值）统一 **floor**，不四舍五入。
     pub fn push_race_event(&mut self, scale: f64, pt_rate: f64) -> Result<()> {
         let data = Data::get()?;
-        let mut event = if self.uma.is_race_turn(self.turn) {
+        let event = if self.uma.is_race_turn(self.turn) {
             let key = match self.turn {
-                73 => "race_ura_qualifier",
-                75 => "race_ura_semifinal",
-                77 => "race_ura_final",
-                _ => "race_career",
+                73 => SystemEventKey::RaceUraQualifier,
+                75 => SystemEventKey::RaceUraSemifinal,
+                77 => SystemEventKey::RaceUraFinal,
+                _ => SystemEventKey::RaceCareer,
             };
-            let event = match data.system_event(key) {
-                Ok(event) => event.clone(),
+            let event = match data.system_event_fast(key) {
+                Ok(event) => event,
                 Err(_) => {
-                    diag!(">> 系统事件 {key} 缺失，回退 race_career");
-                    data.system_event("race_career")?.clone()
+                    diag!(">> 系统事件 {} 缺失，回退 race_career", key.as_str());
+                    data.system_event_fast(SystemEventKey::RaceCareer)?
                 }
             };
             diag!(
-                ">> 比赛 T{} 生涯({key}) scale={scale:.2} pt_rate={pt_rate:.2}",
-                self.turn
+                ">> 比赛 T{} 生涯({}) scale={scale:.2} pt_rate={pt_rate:.2}",
+                self.turn,
+                key.as_str()
             );
             event
         } else {
@@ -192,20 +195,17 @@ impl BaseGame {
                     self.race_grades.len()
                 )
             })?;
-            let event = data.system_event(&format!("race_g{grade}"))?.clone();
+            let event = match SystemEventKey::race_grade(grade) {
+                Some(key) => data.system_event_fast(key)?,
+                None => data.system_event(&format!("race_g{grade}"))?,
+            };
             diag!(
                 ">> 比赛 T{} 自选G{grade} scale={scale:.2} pt_rate={pt_rate:.2}",
                 self.turn
             );
             event
         };
-        // 系数一律 f64；面板值（含 ExtraStatus 增量）统一 floor 后写回
-        event.map_status(|x| (f64::from(x) * scale).floor() as i32);
-        if pt_rate != 1.0 {
-            let value = &mut event.choices[0][0].value;
-            value.status_pt[5] = (f64::from(value.status_pt[5]) * pt_rate).floor() as i32;
-        }
-        self.unresolved_events.push(event);
+        self.unresolved_events.push(QueuedEvent::ScaledRace { event, scale, pt_rate });
         self.uma.set_race(self.turn);
         Ok(())
     }
@@ -308,52 +308,59 @@ impl BaseGame {
             self.do_hint(persons, p as usize, rng)?;
         }
         let extra_train_prob = Data::get()?.event_prob("extra_train")?;
+        let data = Data::get()?;
         let mut extra_train = false;
         if !self.is_xiahesu() && rng.random_bool(extra_train_prob) {
             extra_train = true;
-            let mut event = crate::game::extra_training_event(train)?;
-            if let Some(yayoi_index) = persons
+            let event = data.system_event_fast(SystemEventKey::ExtraTrain)?;
+            let person_index = persons
                 .iter()
                 .position(|p| p.person_type() == crate::game::PersonType::Yayoi)
-            {
-                event.person_index = Some(yayoi_index as i32);
-            }
-            self.unresolved_events.push(event);
+                .map(|i| i as i32);
+            self.unresolved_events.push(QueuedEvent::ExtraTrain {
+                event,
+                train,
+                person_index,
+            });
         }
         // 更新友人状态
         if friend_clicked {
             match self.friend.out_state {
                 FriendOutState::UnClicked => {
                     self.friend.out_state = FriendOutState::BeforeUnlock;
-                    let event = Data::get()?.events.friend_events["first"].clone();
-                    self.unresolved_events.push(event);
+                    let event = data
+                        .friend_event_fast(FriendEventKey::First)
+                        .ok_or_else(|| anyhow!("缺少友人事件 first"))?;
+                    self.unresolved_events.push(QueuedEvent::from_static(event));
                 }
                 _ => {
-                    let event = Data::get()?.events.friend_events["click"].clone();
-                    self.unresolved_events.push(event);
+                    let event = data
+                        .friend_event_fast(FriendEventKey::Click)
+                        .ok_or_else(|| anyhow!("缺少友人事件 click"))?;
+                    self.unresolved_events.push(QueuedEvent::from_static(event));
                 }
             }
         }
         if yayoi_clicked {
-            let mut event = Data::get()?.system_event("yayoi_click")?.clone();
-            if let Some(index) = persons
+            let event = data.system_event_fast(SystemEventKey::YayoiClick)?;
+            let person_index = persons
                 .iter()
                 .position(|p| p.person_type() == crate::game::PersonType::Yayoi)
-            {
-                event.person_index = Some(index as i32);
-            }
-            self.unresolved_events.push(event);
+                .map(|i| i as i32);
+            self.unresolved_events
+                .push(QueuedEvent::from_static_with_person(event, person_index));
         }
         if reporter_clicked {
-            let mut event = Data::get()?.system_event("reporter_click")?.clone();
-            event.choices[0][0].value.status_pt[train] = 2;
-            if let Some(index) = persons
+            let event = data.system_event_fast(SystemEventKey::ReporterClick)?;
+            let person_index = persons
                 .iter()
                 .position(|p| p.person_type() == crate::game::PersonType::Reporter)
-            {
-                event.person_index = Some(index as i32);
-            }
-            self.unresolved_events.push(event);
+                .map(|i| i as i32);
+            self.unresolved_events.push(QueuedEvent::ReporterClick {
+                event,
+                train,
+                person_index,
+            });
         }
         // 诊断摘要：只报「生成了什么」——事件身份由 run_event 报、羁绊由 add_friendship 报
         // 载荷在宏外构造，须先问开关：静默期零分配、零格式化
@@ -411,19 +418,27 @@ impl BaseGame {
             None => (1, 1),
         };
         for _ in 0..hint_count {
-            let mut hint_event = if rng.random_bool(attr_prob) || hint_level == 0 {
-                // 红点提供属性；超过单卡累计上限时也只能提供属性
-                crate::game::hint_attr_event(persons[person_index].train_type() as usize, person_index)?
+            let queued = if rng.random_bool(attr_prob) || hint_level == 0 {
+                let train = persons[person_index].train_type() as usize;
+                if train >= 5 {
+                    return Err(anyhow!("train越界: {train}"));
+                }
+                QueuedEvent::HintAttr {
+                    train,
+                    person_index,
+                    card_slot: card,
+                }
             } else {
                 if let Some(idx) = card {
                     self.deck[idx].total_hints += hint_level;
                 }
-                crate::game::hint_skill_event(hint_level, person_index)
+                QueuedEvent::HintSkill {
+                    hint_level,
+                    person_index,
+                    card_slot: card,
+                }
             };
-            if let Some(idx) = card {
-                hint_event.name = format!("{} - {}", hint_event.name, self.deck[idx].short_name());
-            }
-            self.unresolved_events.push(hint_event);
+            self.unresolved_events.push(queued);
         }
         Ok(())
     }
@@ -557,19 +572,34 @@ impl BaseGame {
         })
     }
 
+    /// 随机选择一个能发生的事件引用（按 `max_time` 次数限制过滤，零堆分配）
+    pub fn random_select_event_ref<'a>(&self, events: &'a [EventData], rng: &mut impl Rng) -> Option<&'a EventData> {
+        let is_avail = |e: &EventData| -> bool {
+            if let TriggerType::Random { max_time } = &e.trigger {
+                *max_time == 0 || *self.events.get(&e.id).unwrap_or(&0) < *max_time
+            } else {
+                true
+            }
+        };
+        if events.len() <= 64 {
+            let mut indices = [0usize; 64];
+            let mut len = 0usize;
+            for (i, e) in events.iter().enumerate() {
+                if is_avail(e) {
+                    indices[len] = i;
+                    len += 1;
+                }
+            }
+            indices[..len].choose(rng).map(|&i| &events[i])
+        } else {
+            let available: Vec<&'a EventData> = events.iter().filter(|e| is_avail(e)).collect();
+            available.choose(rng).copied()
+        }
+    }
+
     /// 随机选择一个能发生的事件（按 `max_time` 次数限制过滤）
     pub fn random_select_event(&self, events: &[EventData], rng: &mut impl Rng) -> Option<EventData> {
-        let available_events: Vec<_> = events
-            .iter()
-            .filter(|e| {
-                if let TriggerType::Random { max_time } = &e.trigger {
-                    *max_time == 0 || *self.events.get(&e.id).unwrap_or(&0) < *max_time
-                } else {
-                    true
-                }
-            })
-            .collect();
-        available_events.choose(rng).map(|e| (*e).clone())
+        self.random_select_event_ref(events, rng).cloned()
     }
 
     /// 写入本回合最近一次训练的训练下标（[`ExtraStatus::LastTrain`] 结算用）
@@ -590,6 +620,112 @@ impl BaseGame {
         } else {
             choices.choose_weighted(rng, |c| c.prob).ok().cloned()
         }
+    }
+
+    /// 结算轻量待执行事件（热路径零深拷贝，语义与 [`Self::apply_event`] 逐位一致）
+    pub fn apply_queued_event(
+        &mut self,
+        event: &QueuedEvent,
+        choice: usize,
+        rng: &mut impl Rng,
+    ) -> Option<EventChoice> {
+        match event {
+            QueuedEvent::Static { event, .. } => self.apply_event(event, choice, rng),
+            QueuedEvent::Shared { event, .. } => self.apply_event(event.as_ref(), choice, rng),
+            QueuedEvent::Owned(event) => self.apply_event(event, choice, rng),
+            QueuedEvent::ScaledRace { event, scale, pt_rate } => {
+                self.events.increment(event.id);
+                let group = event.choices.get(choice)?;
+                let mut choice_result = self.random_select_choice_result(group, rng)?;
+                choice_result.map_status(|x| (f64::from(x) * *scale).floor() as i32);
+                if *pt_rate != 1.0 && choice == 0 {
+                    choice_result.value.status_pt[5] =
+                        (f64::from(choice_result.value.status_pt[5]) * *pt_rate).floor() as i32;
+                }
+                self.finish_apply_choice(event.id, choice_result, rng)
+            }
+            QueuedEvent::ReporterClick { event, train, .. } => {
+                self.events.increment(event.id);
+                let group = event.choices.get(choice)?;
+                let mut choice_result = self.random_select_choice_result(group, rng)?;
+                if choice == 0 && *train < 5 {
+                    choice_result.value.status_pt[*train] = 2;
+                }
+                self.finish_apply_choice(event.id, choice_result, rng)
+            }
+            QueuedEvent::ExtraTrain { event, train, .. } => {
+                self.events.increment(event.id);
+                let group = event.choices.get(choice)?;
+                let mut choice_result = self.random_select_choice_result(group, rng)?;
+                if choice == 0 && *train < 5 {
+                    choice_result.value.status_pt[*train] = 5;
+                }
+                self.finish_apply_choice(event.id, choice_result, rng)
+            }
+            QueuedEvent::HintAttr { train, .. } => {
+                self.events.increment(HINT_EVENT_ID);
+                if choice != 0 {
+                    return None;
+                }
+                let status_pt = *Data::try_get()?.consts.hint_event_value.get(*train)?;
+                let value = ActionValue {
+                    status_pt,
+                    friendship: 5,
+                    ..Default::default()
+                };
+                let choice_result = EventChoice::from_action_value(&value, ChoiceResult::Normal);
+                self.finish_apply_choice(HINT_EVENT_ID, choice_result, rng)
+            }
+            QueuedEvent::HintSkill { hint_level, .. } => {
+                self.events.increment(HINT_EVENT_ID);
+                if choice != 0 {
+                    return None;
+                }
+                let value = ActionValue {
+                    hint_level: *hint_level,
+                    friendship: 5,
+                    ..Default::default()
+                };
+                let choice_result = EventChoice::from_action_value(&value, ChoiceResult::Normal);
+                self.finish_apply_choice(HINT_EVENT_ID, choice_result, rng)
+            }
+        }
+    }
+
+    fn finish_apply_choice(
+        &mut self,
+        event_id: u32,
+        mut choice_result: EventChoice,
+        rng: &mut impl Rng,
+    ) -> Option<EventChoice> {
+        let friend = self.friend_event_ids.contains(&event_id);
+        if friend {
+            Self::apply_friend_bonus(&mut choice_result.value, &self.friend);
+        }
+        self.uma.add_value(&choice_result.value);
+        if let Some(extra) = choice_result.extra_status {
+            self.apply_extra_status(extra, rng);
+        }
+        if diag::active() {
+            let mut parts: Vec<String> = vec![];
+            if let Some(result) = diag_result_note(choice_result.result) {
+                parts.push(result.to_string());
+            }
+            let value = choice_result.value.to_string();
+            if !value.is_empty() {
+                parts.push(format!("入账 {value}"));
+            }
+            if let Some(extra) = choice_result.extra_status {
+                parts.push(format!("额外{extra}"));
+            }
+            if friend {
+                parts.push("含友人加成".to_string());
+            }
+            if !parts.is_empty() {
+                diag!("事件 #{event_id} 结算: {}", parts.join(" "));
+            }
+        }
+        Some(choice_result)
     }
 
     /// 使事件生效，并随机决定结果，返回实际生效的效果
@@ -674,10 +810,28 @@ impl BaseGame {
     /// （`friend_event_ids` 之一）时，用友人的 `card_id` 在 `persons` 里反查——
     /// 卡组下标与人头下标不保证相等，故一律按身份查，不按下标对位。查不到就不归属。
     pub fn event_person_target<P: crate::game::Person>(&self, event: &EventData, persons: &[P]) -> Option<usize> {
-        if let Some(index) = event.person_index {
+        self.event_person_target_by_id(event.id, event.person_index, persons)
+    }
+
+    /// 轻量事件的归属人头下标（与 [`Self::event_person_target`] 同口径）
+    pub fn event_person_target_queued<P: crate::game::Person>(
+        &self,
+        event: &QueuedEvent,
+        persons: &[P],
+    ) -> Option<usize> {
+        self.event_person_target_by_id(event.id(), event.person_index(), persons)
+    }
+
+    fn event_person_target_by_id<P: crate::game::Person>(
+        &self,
+        event_id: u32,
+        person_index: Option<i32>,
+        persons: &[P],
+    ) -> Option<usize> {
+        if let Some(index) = person_index {
             return usize::try_from(index).ok();
         }
-        if !self.friend_event_ids.contains(&event.id) {
+        if !self.friend_event_ids.contains(&event_id) {
             return None;
         }
         let card_id = self.friend.card_id?;
@@ -757,26 +911,37 @@ impl BaseGame {
         (self.turn >= 36 && self.turn < 40) || (self.turn >= 60 && self.turn < 64)
     }
 
-    /// 生成支援卡事件（后一段事件发生次数不能多于前一段）；无可用事件返回 `None`
-    pub fn generate_card_event(&self, person_index: i32, rng: &mut impl Rng) -> Result<Option<EventData>> {
+    /// 生成支援卡事件（零深拷贝版）；无可用事件返回 `None`
+    pub fn generate_card_event_queued(&self, person_index: i32, rng: &mut impl Rng) -> Result<Option<QueuedEvent>> {
         let card_event_times = [8001, 8002, 8003].map(|id| *self.events.get(&id).unwrap_or(&0));
-        let mut available_events = vec![];
+        let mut available = [0usize; 3];
+        let mut len = 0usize;
         if card_event_times[0] < 5 {
-            available_events.push(0);
+            available[len] = 0;
+            len += 1;
         }
         if card_event_times[1] < card_event_times[0] {
-            available_events.push(1);
+            available[len] = 1;
+            len += 1;
         }
         if card_event_times[2] < card_event_times[1] {
-            available_events.push(2);
+            available[len] = 2;
+            len += 1;
         }
-        if let Some(index) = available_events.choose(rng) {
-            let mut event = Data::get()?.events.card_events[*index].clone();
-            event.person_index = Some(person_index);
-            Ok(Some(event))
+        if let Some(&index) = available[..len].choose(rng) {
+            let event = &Data::get()?.events.card_events[index];
+            Ok(Some(QueuedEvent::from_static_with_person(event, Some(person_index))))
         } else {
             Ok(None)
         }
+    }
+
+    /// 生成支援卡事件（后一段事件发生次数不能多于前一段）；无可用事件返回 `None`
+    pub fn generate_card_event(&self, person_index: i32, rng: &mut impl Rng) -> Result<Option<EventData>> {
+        let Some(queued) = self.generate_card_event_queued(person_index, rng)? else {
+            return Ok(None);
+        };
+        Ok(Some(queued.materialize(&self.deck).into_owned()))
     }
 
     /// 检测自选比赛是否达标（只在各区间结束回合 +1 时检测）
@@ -921,7 +1086,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(seed);
         game.base.do_hint(&game.persons, 0, &mut rng)?;
         assert_eq!(game.unresolved_events.len() - before, 1, "无判定加成的卡发生 1 次");
-        let event = game.unresolved_events.last().context("应有红点事件")?;
+        let event = game.unresolved_events.last().context("应有红点事件")?.materialize(&game.deck);
         assert!(event.name.starts_with("Hint - 技能"), "技能档事件名: {}", event.name);
         assert_eq!(event.choices[0][0].value.hint_level, expect, "事件携带截断后等级");
         assert_eq!(game.deck[0].total_hints, expect, "单卡累计 = 截断后等级");
@@ -968,7 +1133,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         game.base.do_hint(&game.persons, 0, &mut rng)?;
         assert_eq!(game.unresolved_events.len() - before, 1, "超限仍发生 1 次（给属性）");
-        let event = game.unresolved_events.last().context("应有红点事件")?;
+        let event = game.unresolved_events.last().context("应有红点事件")?.materialize(&game.deck);
         assert!(event.name.contains("属性"), "超限只给属性红点: {}", event.name);
         assert_eq!(game.deck[0].total_hints, max_hint, "超限不再累计");
         Ok(())
@@ -999,7 +1164,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(seed);
         game.base.do_hint(&game.persons, yayoi, &mut rng)?;
         assert_eq!(game.unresolved_events.len() - before, 1, "非卡发生 1 次");
-        let event = game.unresolved_events.last().context("应有红点事件")?;
+        let event = game.unresolved_events.last().context("应有红点事件")?.materialize(&game.deck);
         assert_eq!(event.choices[0][0].value.hint_level, 1, "非卡按 1 级");
         assert!(game.deck.iter().all(|c| c.total_hints == 0), "非卡红点不累计卡组");
         Ok(())
@@ -1201,8 +1366,8 @@ mod tests {
         b.push_race_event((100.0 + 30.0) / 100.0, 1.0)?;
         assert_eq!(a.unresolved_events.len(), b.unresolved_events.len());
         assert_eq!(
-            a.unresolved_events[0].choices[0][0].value.status_pt,
-            b.unresolved_events[0].choices[0][0].value.status_pt
+            a.unresolved_events[0].materialize(&a.deck).choices[0][0].value.status_pt,
+            b.unresolved_events[0].materialize(&b.deck).choices[0][0].value.status_pt
         );
         println!("H1: 默认系数与 do_race 一致");
         Ok(())
@@ -1215,10 +1380,10 @@ mod tests {
         game.turn = 11;
         let scale = (100 + game.uma.race_bonus) as f64 / 100.0;
         game.push_race_event(scale, 1.0)?;
-        let base_pt = game.unresolved_events[0].choices[0][0].value.status_pt[5];
+        let base_pt = game.unresolved_events[0].materialize(&game.deck).choices[0][0].value.status_pt[5];
         game.unresolved_events.clear();
         game.push_race_event(scale, 0.5)?;
-        let half_pt = game.unresolved_events[0].choices[0][0].value.status_pt[5];
+        let half_pt = game.unresolved_events[0].materialize(&game.deck).choices[0][0].value.status_pt[5];
         assert_eq!(half_pt, (base_pt as f64 * 0.5).floor() as i32);
         println!("H1: pt_rate 只缩放技能点（{base_pt} -> {half_pt}）");
         Ok(())
@@ -1232,12 +1397,14 @@ mod tests {
         game.uma.race_bonus = 30;
         game.push_race_event(1.3, 1.0)?;
         // race_career 固定值 7 → 7 × 1.3 = 9.1 → floor 9（round 会得 9 也相同，PT 用于区分）
-        let value = &game.unresolved_events[0].choices[0][0].value;
+        let ev = game.unresolved_events[0].materialize(&game.deck);
+        let value = &ev.choices[0][0].value;
         assert_eq!(value.status_pt[0], 9);
         // 7 × 1.3 = 9.1 两种取整相同；PT 67 × 1.3 = 87.1 亦同——改用 1.25 区分
         game.unresolved_events.clear();
         game.push_race_event(1.25, 1.0)?;
-        let value = &game.unresolved_events[0].choices[0][0].value;
+        let ev = game.unresolved_events[0].materialize(&game.deck);
+        let value = &ev.choices[0][0].value;
         assert_eq!(value.status_pt[0], 8, "7 × 1.25 = 8.75 → floor 8");
         assert_eq!(value.status_pt[5], 83, "67 × 1.25 = 83.75 → floor 83");
         println!("比赛乘算 floor 生效");
@@ -1252,7 +1419,8 @@ mod tests {
             game.turn = turn;
             game.unresolved_events.clear();
             game.push_race_event(1.0, 1.0)?;
-            let name = &game.unresolved_events[0].name;
+            let ev = game.unresolved_events[0].materialize(&game.deck);
+            let name = &ev.name;
             assert_eq!(name, expected, "T{turn} 应取 {expected} 事件，实际 {name}");
         }
         println!("URA 决赛事件键分支正确");
@@ -1352,7 +1520,7 @@ mod tests {
         let mut game = crate::testutil::basic_game()?;
         game.turn = 22; // 等级表为 1（G1）
         game.push_race_event(1.0, 1.0)?;
-        let event = &game.unresolved_events[0];
+        let event = game.unresolved_events[0].materialize(&game.deck);
         assert_eq!(event.name, "G1比赛", "G1 回合应生成 G1 事件");
         let choice = &event.choices[0][0];
         assert_eq!(

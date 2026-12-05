@@ -355,7 +355,7 @@ impl BaseStatus {
         let mut notes = vec![];
         if let Some(story) = &self.story {
             match story.to_event_data() {
-                Ok(event) => game.unresolved_events.push(event),
+                Ok(event) => game.unresolved_events.push(umasim::game::QueuedEvent::Owned(event)),
                 Err(err) => notes.push(FrameNote::EventSkipped {
                     id: story.id,
                     detail: format!("{err:#}"),

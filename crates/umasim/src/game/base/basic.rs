@@ -16,7 +16,7 @@ use umaai_core::gamedata::EventData;
 use umaai_core::rng::{StrategyRng, StreamTag};
 use umaai_core::{AttributeArray, Data, Ill};
 
-use crate::game::base::{BaseAction, BaseGame, BasePerson, BasicStage, RuleStreams, TrainDistribution};
+use crate::game::base::{BaseAction, BaseGame, BasePerson, BasicStage, QueuedEvent, RuleStreams, TrainDistribution};
 use crate::game::{
     ActionEnum, FriendOutState, Game, InheritInfo, StageId, SupportCard, Trainer, TrainingBasicTable,
     TrainingValueSource, Uma,
@@ -217,18 +217,18 @@ impl BasicGame {
                         events.push(Data::get()?.events.friend_events["newyear"].clone());
                     } else if self.turn == 77 {
                         self.unresolved_events
-                            .push(Data::get()?.events.friend_events["end"].clone());
+                            .push(QueuedEvent::from_static(&Data::get()?.events.friend_events["end"]));
                     }
                 }
                 // 抽签事件
                 if self.turn == 48 {
                     self.unresolved_events
-                        .push(Data::get()?.system_event("ticket")?.clone());
+                        .push(QueuedEvent::from_static(Data::get()?.system_event("ticket")?));
                 }
                 // 育成结束事件
                 if self.turn == 77 {
                     self.unresolved_events
-                        .push(Data::get()?.system_event("ending")?.clone());
+                        .push(QueuedEvent::from_static(Data::get()?.system_event("ending")?));
                 }
                 // 执行回合前事件
                 for event in &events {
@@ -251,8 +251,9 @@ impl BasicGame {
             }
             BasicStage::AfterTrain => {
                 let after_events = std::mem::take(&mut self.unresolved_events);
-                for event in &after_events {
-                    self.run_event(event, trainer, decision, &mut s.event)?;
+                for queued in &after_events {
+                    let event = queued.materialize(&self.base.deck);
+                    self.run_event(&event, trainer, decision, &mut s.event)?;
                 }
             }
             _ => {}
@@ -842,11 +843,11 @@ mod tests {
             trial.unresolved_events.clear();
             train.do_train(&mut trial, 0, &mut StdRng::seed_from_u64(seed))?;
             for event in &trial.unresolved_events {
-                if event.id == 901 {
-                    seen.0 = event.person_index;
+                if event.id() == 901 {
+                    seen.0 = event.person_index();
                 }
-                if event.id == 902 {
-                    seen.1 = event.person_index;
+                if event.id() == 902 {
+                    seen.1 = event.person_index();
                 }
             }
             if seen.0.is_some() && seen.1.is_some() {

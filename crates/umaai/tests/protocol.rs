@@ -125,7 +125,7 @@ fn protocol_turn13() -> Result<()> {
     c.check(game.uma.win_races.contains_turn(11), "比赛历史 11 已标记");
     // 事件帧 → 待处理事件：本帧每个选项只带成功数值，故各为单支必定触发
     c.check(game.unresolved_events.len() == 1, "事件帧挂出 1 个待处理事件");
-    let event = &game.unresolved_events[0];
+    let event = game.unresolved_events[0].materialize(&game.deck);
     c.check(event.id == 809001104, "待处理事件 ID 与帧一致");
     c.check(event.choices.len() == story.choices.len(), "选项组数与帧一致");
     c.check(event.player_select, "多选项事件交给训练员决策");
@@ -171,7 +171,7 @@ fn protocol_turn31() -> Result<()> {
     c.check(game.train_level_count == [12, 11, 5, 4, 13], "设施等级计数取自帧");
     c.check(game.deck[0].friendship == 100, "羁绊封顶 100 取自帧");
     c.check(
-        game.unresolved_events.first().map(|e| e.id) == Some(801041001),
+        game.unresolved_events.first().map(|e| e.id()) == Some(801041001),
         "本帧事件也挂成待处理事件",
     );
     println!("中期: 出行={:?} 赛程={:?}", game.friend.out_state, game.uma.win_races);

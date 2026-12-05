@@ -211,7 +211,10 @@ impl<'a, G: Game, T: Trainer<G>> Session<'a, G, T> {
         let epoch = status.epoch_key();
         let FrameOutcome { game: mut base, notes } = status.to_base_game(&self.params)?;
         // 帧内事件由会话统一走事件决策：从局面里 take 走，避免后续推进再结算一遍
-        let events = std::mem::take(&mut base.unresolved_events);
+        let events: Vec<_> = std::mem::take(&mut base.unresolved_events)
+            .into_iter()
+            .map(|q| q.materialize(&base.deck).into_owned())
+            .collect();
         let mut game = (self.build)(base)?;
         // 帧驱动同样要注入规则主种子（每帧重建局面，故每帧都要注入）
         game.set_rule_master(self.cfg.sim.seed);

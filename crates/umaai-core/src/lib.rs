@@ -31,7 +31,7 @@ pub mod testing;
 
 pub use array::{Array5, Array6, AttributeArray, split_status};
 pub use crn::RolloutSeeds;
-pub use data::{Data, DataFile, DataSource, DirSource, MemorySource};
+pub use data::{Data, DataFile, DataSource, DirSource, FriendEventKey, LoadStat, MemorySource, SystemEventKey};
 pub use error::{UmaError, UmaResult};
 pub use flags::{Ill, UmaFlags};
 pub use race_mask::RaceMask;
