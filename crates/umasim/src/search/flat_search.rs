@@ -41,10 +41,10 @@ struct CandidateAccum<D> {
 }
 
 impl<D: Default> CandidateAccum<D> {
-    /// 创建空累加器；`record_ordered` 为真时才分配有序缓冲
-    fn new(record_ordered: bool) -> Self {
+    /// 创建空累加器；按需分配有序缓冲与原始样本缓冲
+    fn new(record_ordered: bool, record_samples: bool) -> Self {
         Self {
-            score: ActionResult::new(),
+            score: ActionResult::with_samples(record_samples),
             terminal: D::default(),
             failed: 0,
             planned: 0,
@@ -704,8 +704,9 @@ where
     {
         let n = self.config.search_n;
         let record = self.config.record_ordered_rollouts;
+        let record_samples = self.compute_radical_factor(game).abs() >= 1e-6;
         let run = |action: &G::Action| -> Result<CandidateAccum<T::Stats>> {
-            let mut acc = CandidateAccum::<T::Stats>::new(record);
+            let mut acc = CandidateAccum::<T::Stats>::new(record, record_samples);
             self.simulate_many(game, action, n, seeds, 0, &mut acc, rollout, "")?;
             Ok(acc)
         };
@@ -749,8 +750,9 @@ where
         // 序号在不同候选上错位，破坏配对
         let mut planned = vec![group_size; num_actions];
 
+        let record_samples = radical_factor.abs() >= 1e-6;
         let run_initial = |action: &G::Action| -> Result<CandidateAccum<T::Stats>> {
-            let mut acc = CandidateAccum::<T::Stats>::new(record);
+            let mut acc = CandidateAccum::<T::Stats>::new(record, record_samples);
             self.simulate_many(game, action, group_size, seeds, 0, &mut acc, rollout, "")?;
             Ok(acc)
         };
@@ -856,7 +858,10 @@ where
         );
 
         let num_actions = actions.len();
-        let mut action_results: Vec<ActionResult> = (0..num_actions).map(|_| ActionResult::new()).collect();
+        let record_samples = radical_factor.abs() >= 1e-6;
+        let mut action_results: Vec<ActionResult> = (0..num_actions)
+            .map(|_| ActionResult::with_samples(record_samples))
+            .collect();
         let mut terminal_results: Vec<T::Stats> = (0..num_actions).map(|_| T::Stats::default()).collect();
         let mut ordered_scores: Vec<Vec<Option<f64>>> = (0..num_actions).map(|_| Vec::new()).collect();
         let mut planned = vec![0usize; num_actions];

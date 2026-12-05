@@ -69,14 +69,14 @@ pub enum FriendOutState {
 }
 
 /// 友人出行信息，剧本通用
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendState {
     /// 剧本友人携带状态
     pub card_state: FriendCardState,
     /// 友人出行阶段
     pub out_state: FriendOutState,
     /// 友人的出行用了哪几段
-    pub out_used: Vec<bool>,
+    pub out_used: [bool; 5],
     /// 团队卡Buff已经持续几回合，0为未开启
     pub group_buff_turn: u32,
     /// 友人卡的 `card_id`（没带友人时为 `None`）
@@ -146,7 +146,7 @@ impl FriendState {
     pub fn new(idrank: Option<u32>) -> Result<Self> {
         let data = Data::get()?;
         let mut ret = FriendState {
-            out_used: vec![false; 5],
+            out_used: [false; 5],
             ..Default::default()
         };
         if let Some(i) = idrank {

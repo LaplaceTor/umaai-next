@@ -17,8 +17,8 @@ use super::terminal::NoTerminalStats;
 /// 「同分样本共用一个排名中点」实现，与旧直方图逐位一致；不再受分数上界约束。
 #[derive(Debug, Clone)]
 pub struct ActionResult {
-    /// 原始分数样本（非负、按整数截断，与旧直方图桶口径一致）
-    samples: Vec<u32>,
+    /// 原始分数样本（非负、按整数截断；仅当 `radical_factor != 0` 时按需记录）
+    samples: Option<Vec<u32>>,
     /// 模拟次数
     num: u32,
     /// 分数总和
@@ -40,10 +40,17 @@ impl Default for ActionResult {
 }
 
 impl ActionResult {
-    /// 创建空的搜索结果
+    /// 创建空的搜索结果（默认记录样本以支持非零 `radical_factor`）
     pub fn new() -> Self {
+        Self::with_samples(true)
+    }
+
+    /// 创建空的搜索结果，按 `record_samples` 决定是否保存原始样本向量
+    ///
+    /// 当 `radical_factor == 0` 时传 `false` 可跳过 `samples.push` 扩容与写入。
+    pub fn with_samples(record_samples: bool) -> Self {
         Self {
-            samples: Vec::new(),
+            samples: if record_samples { Some(Vec::new()) } else { None },
             num: 0,
             sum: 0.0,
             sum_sq: 0.0,
@@ -55,14 +62,16 @@ impl ActionResult {
 
     /// 加入一次模拟结果
     ///
-    /// 样本按非负整数截断保存（与旧直方图的桶口径一致）；均值 / 标准差仍用原始分数。
+    /// 启用样本记录时按非负整数截断保存（与旧直方图的桶口径一致）；均值 / 标准差仍用原始分数。
     pub fn add(&mut self, score: f64) {
         self.num += 1;
         self.sum += score;
         self.sum_sq += score * score;
         self.min_score = self.min_score.min(score);
         self.max_score = self.max_score.max(score);
-        self.samples.push(score.max(0.0) as u32);
+        if let Some(samples) = &mut self.samples {
+            samples.push(score.max(0.0) as u32);
+        }
         self.cached_weighted.set(None);
     }
 
@@ -126,8 +135,11 @@ impl ActionResult {
     /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权；
     /// 与旧直方图逐位一致，但不再有分数上界。
     fn compute_weighted_mean(&self, radical_factor: f64) -> f64 {
+        let Some(samples) = &self.samples else {
+            return self.mean();
+        };
         let n_inv = 1.0 / self.num as f64;
-        let mut sorted = self.samples.clone();
+        let mut sorted = samples.clone();
         sorted.sort_unstable();
         let mut index = 0usize;
         let mut weighted_sum = 0.0;

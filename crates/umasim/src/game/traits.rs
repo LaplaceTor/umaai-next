@@ -19,7 +19,7 @@ use umaai_core::diag;
 use umaai_core::gamedata::{ActionValue, EventChoice, EventData, TriggerType};
 use umaai_core::rng::EventRng;
 
-use super::PersonType;
+use super::{PersonType, TrainDistribution};
 use crate::game::{CardTrainingEffect, StageId, SupportCard, Uma};
 
 /// 训练基础值表：`[训练][等级 0 基] -> [速耐力根智 PT 体力消耗]`
@@ -247,9 +247,9 @@ pub trait Game: Clone + TrainingValueSource {
         }
     }
     /// distribution getter
-    fn distribution(&self) -> &Vec<Vec<i32>>;
+    fn distribution(&self) -> &TrainDistribution;
     /// distribution mut
-    fn distribution_mut(&mut self) -> &mut Vec<Vec<i32>>;
+    fn distribution_mut(&mut self) -> &mut TrainDistribution;
     /// absent_rate_drop getter
     fn absent_rate_drop(&self) -> i32;
     /// 计算得意率，同时修改卡片计算状态所以要 mut
@@ -259,13 +259,9 @@ pub trait Game: Clone + TrainingValueSource {
     fn deyilv(&mut self, person_index: i32) -> f32;
     /// 团队卡是否可以闪彩，不考虑多个团卡的情况
     fn has_group_buff(&self) -> bool;
-    /// 重置分布和叹号（保留各训练位容量）
+    /// 重置分布和叹号
     fn reset_distribution(&mut self) {
-        let distribution = self.distribution_mut();
-        distribution.resize_with(5, Vec::new);
-        for train in distribution {
-            train.clear();
-        }
+        self.distribution_mut().clear();
         for p in self.persons_mut() {
             p.set_hint(false);
         }
@@ -746,7 +742,7 @@ mod tests {
         level: usize,
         uma: Uma,
         persons: Vec<LevelPerson>,
-        distribution: Vec<Vec<i32>>,
+        distribution: TrainDistribution,
         deck: Vec<SupportCard>,
     }
 
@@ -845,10 +841,10 @@ mod tests {
         fn init_persons(&mut self) -> Result<()> {
             Ok(())
         }
-        fn distribution(&self) -> &Vec<Vec<i32>> {
+        fn distribution(&self) -> &TrainDistribution {
             &self.distribution
         }
-        fn distribution_mut(&mut self) -> &mut Vec<Vec<i32>> {
+        fn distribution_mut(&mut self) -> &mut TrainDistribution {
             &mut self.distribution
         }
         fn absent_rate_drop(&self) -> i32 {
@@ -882,7 +878,7 @@ mod tests {
             level,
             uma: Uma::default(),
             persons: Vec::new(),
-            distribution: Vec::new(),
+            distribution: TrainDistribution::new(),
             deck: Vec::new(),
         }
     }

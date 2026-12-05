@@ -1,5 +1,7 @@
 //! 训练中的马娘（领域状态），剧本通用（固定为 5 星）
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use umaai_core::gamedata::{ActionValue, EventChoice, FreeRaceData, UmaData};
@@ -136,7 +138,7 @@ pub struct Uma {
     pub win_races: RaceMask,
     /// 自选比赛区间（掩码按比赛等级表在构造时算好，派生态不入序列化）
     #[serde(skip)]
-    pub free_races: Vec<FreeRaceData>,
+    pub free_races: Arc<Vec<FreeRaceData>>,
 }
 
 /// `calc_score()` 的可归因分量分解
@@ -194,7 +196,7 @@ impl Uma {
             skill_score: 0,  // 固有技能分不再写死：2026-11-23 真机 skillplan 对账显示 510 为重复项
             total_hints: 21, // 按全部初始技能3级打折计算
             career_races: data.zip_races()?,
-            free_races,
+            free_races: Arc::new(free_races),
             ..Default::default()
         })
     }
@@ -233,9 +235,10 @@ impl Uma {
         {
             *slot = cons.status_final_score((*status).min(*limit));
         }
+        let total_pt = (self.skill_pt as f32 + self.total_hints as f32 * cons.hint_pt_rate).floor() as i32;
         Ok(ScoreParts {
             skill: self.skill_score,
-            pt: (self.total_pt()? as f32 * cons.pt_score_rate * self.flags.pt_score_rate_factor()) as i32,
+            pt: (total_pt as f32 * cons.pt_score_rate * self.flags.pt_score_rate_factor()) as i32,
             five_status,
         })
     }

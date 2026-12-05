@@ -103,7 +103,7 @@ fn rule_streams_survive_decision_draws() -> Result<()> {
         "观察回合不是比赛回合（比空比较更硬的前提）",
     );
     c.check(!clean.is_race_turn(), "观察到的局面确实不在比赛回合");
-    let assigned: usize = clean.distribution.iter().map(Vec::len).sum();
+    let assigned: usize = clean.distribution.iter().map(|s| s.len()).sum();
     c.check(
         clean.distribution.len() == 5 && assigned > 0,
         &format!("人头分布已分配 {assigned} 人（守门不许退化成空比较）"),

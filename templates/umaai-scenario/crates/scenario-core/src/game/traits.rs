@@ -120,11 +120,11 @@ impl Game for ScenarioGame {
         Ok(())
     }
 
-    fn distribution(&self) -> &Vec<Vec<i32>> {
+    fn distribution(&self) -> &umasim::game::TrainDistribution {
         &self.base.distribution
     }
 
-    fn distribution_mut(&mut self) -> &mut Vec<Vec<i32>> {
+    fn distribution_mut(&mut self) -> &mut umasim::game::TrainDistribution {
         &mut self.base.distribution
     }
 

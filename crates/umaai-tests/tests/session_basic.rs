@@ -150,7 +150,7 @@ fn turn_frame(src: &BasicGame, turn: i32, source: &str, story: Option<StoryStatu
         friend_stage: 0,
         friend_outgoing_used: 0,
         playing_state: 1,
-        person_distribution: src.distribution.clone(),
+        person_distribution: src.distribution.to_vecs(),
         story,
         source: Some(source.to_string()),
         single_mode_chara_id: Some(EPOCH),

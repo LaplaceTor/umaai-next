@@ -1,7 +1,5 @@
 //! 局中支援卡（领域状态），剧本通用
 
-use std::collections::HashMap;
-
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use umaai_core::gamedata::{CardValue, SupportCardData};
@@ -141,7 +139,7 @@ impl From<&CardValue> for CardTrainingEffect {
 }
 
 /// 局中的支援卡信息，剧本通用
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SupportCard {
     /// 直接借用进程期只读全局卡表中的面板数据
     pub data: &'static SupportCardData,
@@ -157,10 +155,6 @@ pub struct SupportCard {
     pub is_link_card: bool,
     /// 属性是否不会再更新
     pub is_locked: bool,
-    /// 支援卡基础属性
-    pub effect: CardTrainingEffect,
-    /// 固有状态
-    pub effect_state: HashMap<String, u32>,
     /// 已经获得的Hint等级
     pub total_hints: i32,
 }
@@ -189,18 +183,15 @@ impl SupportCard {
         if rank > 4 {
             return Err(anyhow!("Rank超出范围: {idrank}"));
         }
-        let effect = CardTrainingEffect::from(&data.card_value[rank as usize]);
         let friendship = data.card_value[rank as usize].initial_jiban;
         Ok(Self {
             data,
             card_id: id,
             rank,
             card_type: data.card_type,
-            effect,
             friendship,
             is_link_card: false,
             is_locked: false,
-            effect_state: HashMap::new(),
             total_hints: 0,
         })
     }
@@ -300,10 +291,12 @@ mod tests {
     #[test]
     fn test_support() -> Result<()> {
         Data::init(data_root()?)?;
-        let mut card = SupportCard::new(302424)?;
+        let card = SupportCard::new(302424)?;
         println!("card: {card:?}");
         let card2 = SupportCard::new(302464)?;
-        println!("card2: {:?}", card2.effect.add(&card.effect));
+        let e1 = CardTrainingEffect::from(card.card_value());
+        let e2 = CardTrainingEffect::from(card2.card_value());
+        println!("card2: {:?}", e2.add(&e1));
         let panel = Data::get()?.get_card(card.card_id)?;
         let original_value = card.card_value().clone();
         let rank0 = SupportCard::new(302420)?;
@@ -313,21 +306,16 @@ mod tests {
         assert!(card.card_value() == &original_value);
         assert!(card.card_value() == &panel.card_value[4] && rank0.card_value() == &panel.card_value[0]);
 
-        card.effect_state.insert("test".to_string(), 1);
-        let original_effect = card.effect.clone();
         let original_friendship = card.friendship;
-        let mut branch = card.clone();
-        branch.effect_state.insert("test".to_string(), 2);
-        branch.effect.xunlian += 1;
+        let original_hints = card.total_hints;
+        let mut branch = card;
         branch.friendship += 1;
-        println!(
-            "克隆动态状态: {:?}，训练效果: {:?}，羁绊: {}",
-            branch.effect_state, branch.effect, branch.friendship
-        );
+        branch.total_hints += 2;
+        println!("克隆动态状态: 羁绊={}, 红点={}", branch.friendship, branch.total_hints);
         // 克隆继续共享同一全局面板；修改克隆不影响原卡
         assert!(ptr::eq(branch.data, panel));
-        assert!(card.effect_state.get("test") == Some(&1));
-        assert!(card.effect == original_effect && card.friendship == original_friendship);
+        assert_eq!(card.friendship, original_friendship);
+        assert_eq!(card.total_hints, original_hints);
         assert!(card.card_value() == &original_value && branch.card_value() == &original_value);
         Ok(())
     }
@@ -428,7 +416,7 @@ mod tests {
         let train = game.persons[index].train_type() as usize;
         game.persons[index].set_friendship(80);
         game.deck[index].friendship = 80;
-        game.distribution = vec![vec![]; 5];
+        game.distribution = crate::game::TrainDistribution::new();
         game.distribution[train].push(index as i32);
 
         let card = &game.deck[index];

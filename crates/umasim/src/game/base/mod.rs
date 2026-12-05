@@ -6,6 +6,8 @@
 
 pub mod action;
 pub mod basic;
+pub mod distribution;
+pub mod event_counts;
 pub mod person;
 pub mod stage;
 
@@ -20,6 +22,8 @@ use umaai_core::rng::{EventRng, StreamTag, TurnFixedRng};
 use umaai_core::{Array5, AttributeArray, Data, diag, split_status};
 
 pub use action::*;
+pub use distribution::{TRAIN_SLOT_CAP, TrainDistribution, TrainSlot};
+pub use event_counts::EventCounts;
 pub use person::*;
 pub use stage::BasicStage;
 
@@ -56,11 +60,11 @@ pub struct BaseGame {
     /// 设施等级计数 (设施等级x4)
     pub train_level_count: Array5,
     /// 人头分布 [训练, persons_index]. -1为不在
-    pub distribution: Vec<Vec<i32>>,
+    pub distribution: TrainDistribution,
     /// 不在率下降，处理成加算
     pub absent_rate_drop: i32,
     /// 已经触发的事件id和次数
-    pub events: HashMap<u32, u32>,
+    pub events: EventCounts,
     /// 本回合内还没触发的事件(Hint, 点击友人等)
     pub unresolved_events: Vec<EventData>,
     /// 最近一次训练的训练下标（0–4）；[`ExtraStatus::LastTrain`] 结算用，未训练过为 `None`
@@ -71,7 +75,7 @@ pub struct BaseGame {
     /// 每种训练卡数量，用于训练倾向和固有判断
     pub card_type_count: [i32; 7],
     /// 友人事件 ID 集合（从 `events.friend_events` 派生）
-    pub friend_event_ids: HashSet<u32>,
+    pub friend_event_ids: Arc<HashSet<u32>>,
     /// 比赛等级表（回合 → 等级），归配置层，由构造方注入
     pub race_grades: Arc<Vec<i32>>,
     /// 规则主种子；未注入时规则流不可用（推进入口据此**报错**，不静默回退单流）
@@ -264,7 +268,8 @@ impl BaseGame {
         let mut friend_clicked = false;
         let mut yayoi_clicked = false;
         let mut reporter_clicked = false;
-        for person_index in self.distribution.get(train).cloned().unwrap_or_default() {
+        let slot = self.distribution.get(train).copied().unwrap_or_default();
+        for &person_index in &slot {
             // 跳过空位（-1 表示空位）
             if person_index < 0 {
                 continue;
@@ -536,14 +541,14 @@ impl BaseGame {
             inherit,
             friend: FriendState::new(friend_id)?,
             train_level_count: [0; 5],
-            distribution: vec![],
-            events: HashMap::new(),
+            distribution: TrainDistribution::new(),
+            events: EventCounts::new(),
             absent_rate_drop: 0,
             unresolved_events: vec![],
             last_train: None,
             card_type_count,
             // 从 events.friend_events 派生友人事件 ID
-            friend_event_ids: Data::get()?.events.friend_events.values().map(|e| e.id).collect(),
+            friend_event_ids: Arc::new(Data::get()?.events.friend_events.values().map(|e| e.id).collect()),
             race_grades: Arc::new(race_grades.to_vec()),
             // 规则流由宿主注入主种子后派生（未注入就推进会报错，不静默回退）
             rule_master: None,
@@ -589,7 +594,7 @@ impl BaseGame {
 
     /// 使事件生效，并随机决定结果，返回实际生效的效果
     pub fn apply_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Option<EventChoice> {
-        self.events.entry(event.id).and_modify(|x| *x += 1).or_insert(1);
+        self.events.increment(event.id);
         let group = event.choices.get(choice);
         if group.is_none() {
             diag!(
@@ -776,7 +781,7 @@ impl BaseGame {
 
     /// 检测自选比赛是否达标（只在各区间结束回合 +1 时检测）
     pub fn check_free_race(&self) -> bool {
-        for free_race in &self.uma.free_races {
+        for free_race in self.uma.free_races.iter() {
             if self.turn as u32 == free_race.end_turn + 1 && self.uma.count_free_race(free_race) < free_race.count {
                 diag!(
                     "自选比赛未达标：T{} 需 {} 场，已 {} 场",
@@ -881,14 +886,14 @@ mod tests {
         let mut game = BaseGame::default();
         game.friend.out_state = FriendOutState::AfterUnlock;
         game.turn = 71;
-        game.friend.out_used = vec![false; 5];
+        game.friend.out_used = [false; 5];
         assert!(game.can_friend_outing());
         game.turn = 72;
         assert!(!game.can_friend_outing(), "URA 回合不可出行");
         game.turn = 30;
-        game.friend.out_used = vec![true; 5];
+        game.friend.out_used = [true; 5];
         assert!(!game.can_friend_outing(), "出行次数用完");
-        game.friend.out_used = vec![true, false, true, false, true];
+        game.friend.out_used = [true, false, true, false, true];
         assert!(game.can_friend_outing(), "还有余量");
         game.friend.out_state = FriendOutState::BeforeUnlock;
         assert!(!game.can_friend_outing(), "未解锁");

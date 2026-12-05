@@ -16,7 +16,7 @@ use umaai_core::gamedata::EventData;
 use umaai_core::rng::{StrategyRng, StreamTag};
 use umaai_core::{AttributeArray, Data, Ill};
 
-use crate::game::base::{BaseAction, BaseGame, BasePerson, BasicStage, RuleStreams};
+use crate::game::base::{BaseAction, BaseGame, BasePerson, BasicStage, RuleStreams, TrainDistribution};
 use crate::game::{
     ActionEnum, FriendOutState, Game, InheritInfo, StageId, SupportCard, Trainer, TrainingBasicTable,
     TrainingValueSource, Uma,
@@ -552,10 +552,10 @@ impl Game for BasicGame {
     fn deck(&self) -> &Vec<SupportCard> {
         &self.base.deck
     }
-    fn distribution(&self) -> &Vec<Vec<i32>> {
+    fn distribution(&self) -> &TrainDistribution {
         &self.base.distribution
     }
-    fn distribution_mut(&mut self) -> &mut Vec<Vec<i32>> {
+    fn distribution_mut(&mut self) -> &mut TrainDistribution {
         &mut self.base.distribution
     }
     fn has_group_buff(&self) -> bool {
@@ -829,8 +829,9 @@ mod tests {
         assert_eq!((yayoi, reporter), (8, 9), "非卡人头位于卡片之后、按加入顺序");
 
         // 只把目标人头放进 0 号训练位（其余清空）：点击事件由「该训练位上的人头类型」触发
-        game.base.distribution = vec![Vec::new(); 5];
-        game.base.distribution[0] = vec![yayoi as i32, reporter as i32];
+        game.base.distribution = TrainDistribution::new();
+        game.base.distribution[0].push(yayoi as i32);
+        game.base.distribution[0].push(reporter as i32);
         game.uma.vital = 100;
         game.uma.motivation = 5;
 

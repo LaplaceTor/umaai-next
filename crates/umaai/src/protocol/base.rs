@@ -349,7 +349,7 @@ impl BaseStatus {
         game.turn = self.turn;
         game.friend = self.to_friend(params.friend_chara_id)?;
         game.train_level_count = self.train_level_count;
-        game.distribution = self.person_distribution.clone();
+        game.distribution = umasim::game::TrainDistribution::from_vecs(&self.person_distribution);
         self.apply_key_events(&mut game, params.friend_first_event);
 
         let mut notes = vec![];
@@ -395,10 +395,10 @@ impl BaseStatus {
                     owner: EventOwner::SupportCard(_),
                     seq,
                 } if (1..=3).contains(&seq) => {
-                    *game.events.entry(8000 + seq).or_insert(0) += 1;
+                    game.events.increment(8000 + seq);
                 }
                 _ => {
-                    *game.events.entry(id.max(0) as u32).or_insert(0) += 1;
+                    game.events.increment(id.max(0) as u32);
                 }
             }
         }
