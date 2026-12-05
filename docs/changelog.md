@@ -2,6 +2,11 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2026-12-06
+- `BaseGame::distribution` 改栈内联 `Copy` 结构 `TrainDistribution` / `TrainSlot`（含 `mask: u32` 位掩码加速 `contains`），`BaseGame::events` 改 48 槽栈内联有序小表 `EventCounts`，`FriendState::out_used` 改 `[bool; 5]`，`Uma::free_races` 与 `BaseGame::friend_event_ids` 改 `Arc`，`SupportCard` 清理未读写死字段 `effect` / `effect_state` 升为 `Copy`；`Uma::score_parts` 合并为单次 `Data::get()`
+- `ActionResult` 新增 `with_samples(bool)`，`FlatSearch` 在 `radical_factor == 0` 时按需跳过原始样本写入
+- `umaai-core::Data` 预索引常用系统/友人事件槽位（`SystemEventKey` / `FriendEventKey`）与 5 训练位 `extra_train_event(train)`；`umasim` 引入零深拷贝 `QueuedEvent`（`Static` / `Shared` / `ScaledRace` / `ReporterClick` / `ExtraTrain` / `HintAttr` / `HintSkill` / `Owned`）替代 `BaseGame::unresolved_events` 中的 `EventData` 深拷贝，新增 `apply_queued_event`、`generate_card_event_queued` 与 `random_select_event_ref`（同步适配协议层与 `templates/umaai-scenario`）
+
 ## 2026-12-03
 - `UmaData` 新增马娘场地 / 距离适性字段（`proper_ground` 草·泥、`proper_distance` 短·英里·中·长），协议原值 1–8 = G–S，缺失为空数组；`validate` 校验长度与取值范围
 
