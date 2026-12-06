@@ -26,6 +26,8 @@ impl FreeRaceData {
     ///
     /// `race_grades` 为「回合 → 比赛等级」表，须覆盖 `[start_turn, end_turn]`；
     /// 表未覆盖时报错，回合越出位段窗口由 [`RaceMask`] 报错。
+    /// 等级 0 表示该回合无比赛，任何门槛下都不置位；未设门槛（`grade = None`）时
+    /// 所有有比赛的回合都可打，不限等级。
     pub fn update_turn_mask(&mut self, race_grades: &[i32]) -> UmaResult<()> {
         let mut mask = RaceMask::EMPTY;
         for turn in self.start_turn..=self.end_turn {
@@ -34,8 +36,8 @@ impl FreeRaceData {
                 detail: format!("比赛等级表长度 {} 未覆盖回合 {turn}", race_grades.len()),
             })?;
             let hit = match self.grade {
-                Some(g) => *grade <= g as i32,
-                None => true,
+                Some(g) => *grade > 0 && *grade <= g as i32,
+                None => *grade > 0,
             };
             if hit {
                 mask.insert_turn(turn as i32)?;
@@ -160,10 +162,15 @@ mod tests {
         assert!(fr.mask.contains_turn(14));
         assert!(!fr.mask.contains_turn(13), "等级 3 低于 G2，不应置位");
 
-        // 无门槛时全部置位；等级表未覆盖则报错
+        // 无门槛时所有有比赛的回合置位（等级 0 不算）；等级表未覆盖则报错
         let mut fr2 = FreeRaceData { grade: None, ..fr };
         assert!(fr2.update_turn_mask(&grades).is_ok());
         assert_eq!(fr2.mask.count(), 5);
+        let mut with_gap = grades.clone();
+        with_gap[12] = 0;
+        let mut fr3 = FreeRaceData { grade: None, ..fr };
+        fr3.update_turn_mask(&with_gap).unwrap();
+        assert!(!fr3.mask.contains_turn(12), "无比赛回合不应置位");
         assert!(fr2.update_turn_mask(&grades[..12]).is_err(), "表未覆盖应报错");
     }
 }
