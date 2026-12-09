@@ -18,6 +18,8 @@ use umaai_core::RolloutSeeds;
 use umaai_core::diag::DiagGuard;
 
 use super::config::{SearchConfig, SearchScheme};
+use super::objective::risk::effective_lambda;
+use super::objective::{Objective, RiskContext};
 use super::par;
 use super::result::{ActionResult, OrderedRollouts, SearchOutput};
 use super::searchable::FlatSearchGame;
@@ -374,6 +376,10 @@ where
     parallel: bool,
     /// 成本探针出口（仅测量用，默认 `None`）
     probe: Option<Arc<Mutex<Vec<SearchProbe>>>>,
+    /// 排序目标（默认纯均值；`Risk` 仅在 `Race` 分配下生效）
+    objective: Objective,
+    /// 风险上下文（`objective = Risk` 时必需；由调用方冻结后传入）
+    risk_ctx: Option<RiskContext>,
 }
 
 impl<G: FlatSearchGame> FlatSearch<G>
@@ -388,6 +394,8 @@ where
             strict_rollout: false,
             parallel: par::supported(),
             probe: None,
+            objective: Objective::Mean,
+            risk_ctx: None,
         }
     }
 
@@ -435,6 +443,18 @@ where
     /// 挂上成本探针出口（仅测量用；不改决策语义）
     pub fn with_probe(mut self, sink: Arc<Mutex<Vec<SearchProbe>>>) -> Self {
         self.probe = Some(sink);
+        self
+    }
+
+    /// 设置排序目标（`Risk` 需要配合 [`Self::with_risk_context`]）
+    pub fn with_objective(mut self, objective: Objective) -> Self {
+        self.objective = objective;
+        self
+    }
+
+    /// 设置风险上下文（冻结值：运气 Z、剩余不确定度与门控）
+    pub fn with_risk_context(mut self, ctx: RiskContext) -> Self {
+        self.risk_ctx = Some(ctx);
         self
     }
 
@@ -1202,10 +1222,35 @@ where
                 break;
             }
 
+            // 风险目标激活时，在同 n 存活集上保护右尾候选不被均值检验误杀
+            let mut protected = vec![false; num_actions];
+            if let Objective::Risk(cfg) = &self.objective
+                && let Some(ctx) = self.risk_ctx.as_ref()
+                && let Some(leader_local) = alive.iter().position(|&idx| idx == leader)
+                && effective_lambda(cfg, ctx.z_luck, ctx.gate) > 0.0
+            {
+                let alive_rows: Vec<Vec<Option<f64>>> = alive.iter().map(|&idx| ordered_scores[idx].clone()).collect();
+                if let Ok(Some(picks)) = self.objective.rank(&alive_rows, leader_local, self.risk_ctx.as_ref()) {
+                    if let Some(top) = picks.first() {
+                        protected[alive[top.index]] = true;
+                    }
+                    let leader_obj = picks
+                        .iter()
+                        .find(|p| p.index == leader_local)
+                        .map(|p| p.objective)
+                        .unwrap_or(f64::NEG_INFINITY);
+                    for pick in &picks {
+                        if pick.objective >= leader_obj {
+                            protected[alive[pick.index]] = true;
+                        }
+                    }
+                }
+            }
+
             let z = race_z_threshold(n_planned);
             let leader_wmean = action_results[leader].weighted_mean(radical_factor);
             alive.retain(|&idx| {
-                if idx == leader {
+                if idx == leader || protected[idx] {
                     return true;
                 }
                 if action_results[idx].weighted_mean(radical_factor) >= leader_wmean {
@@ -1222,6 +1267,20 @@ where
             }
         }
 
+        // 终局在同 n 存活集内做风险裁决（λ = 0 时首位仍是 engine_pick）
+        let mut final_best = best_action_idx;
+        if let Objective::Risk(_) = &self.objective
+            && self.risk_ctx.is_some()
+            && let Some(leader_local) = alive.iter().position(|&idx| idx == final_best)
+        {
+            let alive_rows: Vec<Vec<Option<f64>>> = alive.iter().map(|&idx| ordered_scores[idx].clone()).collect();
+            if let Ok(Some(picks)) = self.objective.rank(&alive_rows, leader_local, self.risk_ctx.as_ref())
+                && let Some(top) = picks.first()
+            {
+                final_best = alive[top.index];
+            }
+        }
+
         Self::warn_failure_count(failed.iter().sum(), "RACE");
         Ok(ShOutcome {
             action_results,
@@ -1229,7 +1288,7 @@ where
             ordered_scores,
             planned,
             failed,
-            best_action_idx,
+            best_action_idx: final_best,
             sh_rounds: race_rounds,
         })
     }
@@ -1366,6 +1425,7 @@ mod tests {
     use crate::game::base::BaseAction;
     use crate::game::base::basic::{BasicAction, BasicGame};
     use crate::search::NoTerminalStats;
+    use crate::search::objective::{RiskConfig, RiskGate};
     use crate::testutil;
 
     crate::define_terminal_record!(
@@ -1708,6 +1768,150 @@ mod tests {
         assert_eq!(counts, vec![64, 64, 64]);
         let means: Vec<f64> = out.action_results.iter().map(|r| r.mean()).collect();
         assert_eq!(means, vec![85_025.531_25, 84_525.531_25, 83_025.531_25]);
+        Ok(())
+    }
+
+    /// 层1：λ = 0 时 Race + Risk 与纯均值 Race 逐位一致
+    #[test]
+    fn race_risk_lambda_zero_matches_mean() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(128)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions = vec![
+            BasicAction(BaseAction::Train(0)),
+            BasicAction(BaseAction::Train(1)),
+            BasicAction(BaseAction::Sleep),
+        ];
+        let run = |risk: bool| -> Result<SearchOutput<BasicAction>> {
+            let mut rng = StdRng::seed_from_u64(8901);
+            let fs = FlatSearch::<BasicGame>::new(cfg.clone()).with_parallel(false);
+            let fs = if risk {
+                fs.with_objective(Objective::Risk(RiskConfig {
+                    lambda_max: 0.0,
+                    ..RiskConfig::default()
+                }))
+                .with_risk_context(RiskContext::default())
+            } else {
+                fs
+            };
+            fs.search_with(&game, &actions, &mut rng, |_g, action, seed| {
+                let idx = match action.0 {
+                    BaseAction::Train(i) => i as usize,
+                    _ => 2,
+                };
+                Ok(synth_score(idx, seed))
+            })
+        };
+        let mean = run(false)?;
+        let risk0 = run(true)?;
+        assert_eq!(mean.best_action_idx, risk0.best_action_idx);
+        let a: Vec<u32> = mean.action_results.iter().map(|r| r.count()).collect();
+        let b: Vec<u32> = risk0.action_results.iter().map(|r| r.count()).collect();
+        assert_eq!(a, b, "λ = 0 时预算分配必须逐位相同");
+        Ok(())
+    }
+
+    /// 层1：复现剧本场景——劣势候选首轮淘汰、高右尾候选存活并在终局翻选
+    #[test]
+    fn race_risk_protects_right_tail_and_flips() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(256)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions = vec![
+            BasicAction(BaseAction::Train(0)),
+            BasicAction(BaseAction::Train(1)),
+            BasicAction(BaseAction::Sleep),
+        ];
+        let risk = RiskConfig {
+            lambda_max: 0.5,
+            delta_ratio: 0.5,
+            ..RiskConfig::default()
+        };
+        let ctx = RiskContext {
+            z_luck: Some(2.5),
+            sigma_rem: Some(2000.0),
+            gate: RiskGate::default(),
+        };
+        let mut rng = StdRng::seed_from_u64(8902);
+        let fs = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_objective(Objective::Risk(risk))
+            .with_risk_context(ctx);
+        let out = fs.search_with(&game, &actions, &mut rng, |_g, action, seed| {
+            let common = ((seed % 400) as f64) - 200.0;
+            let bucket = seed % 10;
+            let score = match action.0 {
+                BaseAction::Train(0) => 85_000.0 + common,
+                BaseAction::Train(1) => {
+                    let tail = if bucket < 2 { 1200.0 } else { -400.0 };
+                    85_000.0 + common + tail
+                }
+                _ => 82_000.0 + common,
+            };
+            Ok(score)
+        })?;
+        assert_eq!(
+            out.action_results[2].count(),
+            RACE_INIT_N as u32,
+            "劣势候选应在首轮淘汰"
+        );
+        assert_eq!(out.action_results[0].count(), 256, "均值头名应存活至满额");
+        assert_eq!(out.action_results[1].count(), 256, "高右尾候选应存活至终局");
+        assert_eq!(out.best_action_idx, 1, "终局风险裁决应翻选高右尾候选");
+        Ok(())
+    }
+
+    /// 层1：均值显著落后但右尾极高的候选靠 D-ARC 保护存活（否则会被 z 检验淘汰）
+    #[test]
+    fn race_risk_protection_keeps_significantly_behind_tail() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(256)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions = vec![
+            BasicAction(BaseAction::Train(0)),
+            BasicAction(BaseAction::Train(1)),
+            BasicAction(BaseAction::Sleep),
+        ];
+        let risk = RiskConfig {
+            lambda_max: 0.5,
+            delta_ratio: 0.5,
+            ..RiskConfig::default()
+        };
+        let ctx = RiskContext {
+            z_luck: Some(2.5),
+            sigma_rem: Some(2000.0),
+            gate: RiskGate::default(),
+        };
+        let mut rng = StdRng::seed_from_u64(8903);
+        let fs = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_objective(Objective::Risk(risk))
+            .with_risk_context(ctx);
+        let out = fs.search_with(&game, &actions, &mut rng, |_g, action, seed| {
+            let common = ((seed % 400) as f64) - 200.0;
+            let bucket = seed % 10;
+            let score = match action.0 {
+                BaseAction::Train(0) => 85_000.0 + common,
+                BaseAction::Train(1) => {
+                    let tail = if bucket < 2 { 1500.0 } else { -300.0 };
+                    85_000.0 - 300.0 + common + tail
+                }
+                _ => 82_000.0 + common,
+            };
+            Ok(score)
+        })?;
+        assert_eq!(
+            out.action_results[1].count(),
+            256,
+            "均值差 240 > z×se 会被淘汰，只有 D-ARC 保护能让它存活"
+        );
+        assert_eq!(out.best_action_idx, 1, "终局应翻选高右尾候选");
         Ok(())
     }
     /// 层1：UCB 按组分配（跨过 search_n 即停），且分配结果可复现
