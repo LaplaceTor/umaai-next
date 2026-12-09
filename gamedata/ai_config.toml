@@ -49,6 +49,9 @@ race_grades = "standard"
 # ---------- search ----------
 
 [search]
+# 分配方案：race（生产默认）/ ucb / sh；`use_ucb` 仅在 kind = "ucb" 时生效
+scheme = { kind = "race" }
+
 # 每个动作搜索次数
 search_n = 1024
 

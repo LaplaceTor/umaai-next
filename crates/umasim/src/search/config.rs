@@ -5,12 +5,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 搜索样本分配方案（默认 [`SearchScheme::Ucb`]，保持历史剧本逐位不变）
+/// 搜索样本分配方案（默认 [`SearchScheme::Race`]；旧配置显式写 `ucb` / `sh` 仍生效）
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SearchScheme {
     /// 既有 UCB / 均匀分配路径（由 `use_ucb` 控制）
-    #[default]
     Ucb,
     /// 固定组 CRN 配对 Successive Halving / Racing
     Sh {
@@ -22,6 +21,7 @@ pub enum SearchScheme {
         final_z: f64,
     },
     /// 自适应 CRN 配对 Racing（倍增批次 + 统计显著性淘汰）
+    #[default]
     Race,
 }
 
@@ -91,7 +91,7 @@ pub struct SearchConfig {
     /// 剧本用自身注入的数值构造，内核不读全局配置。
     pub pt_favor_rate: f64,
 
-    /// 搜索样本分配方案（默认 [`SearchScheme::Ucb`]，旧配置文件缺省时保持既有行为）
+    /// 搜索样本分配方案（默认 [`SearchScheme::Race`]，旧配置文件缺省时走 Racing）
     #[serde(default)]
     pub scheme: SearchScheme,
 }
@@ -108,6 +108,8 @@ impl Default for SearchConfig {
             expected_search_stdev: 2200.0,
             record_ordered_rollouts: false,
             pt_favor_rate: 2.0,
+            // 代码构造默认仍走 UCB：`Default` 只服务测试 / 探针，
+            // 生产配置的缺省由 serde 的 `SearchScheme::default()`（Race）决定
             scheme: SearchScheme::Ucb,
         }
     }
@@ -190,7 +192,8 @@ mod tests {
         assert_eq!(c.expected_search_stdev, 2200.0);
         assert_eq!(c.pt_favor_rate, 2.0);
         assert!(!c.record_ordered_rollouts);
-        assert_eq!(c.scheme, SearchScheme::Ucb);
+        assert_eq!(c.scheme, SearchScheme::Ucb, "代码构造默认仍走 UCB（测试/探针口径）");
+        assert_eq!(SearchScheme::default(), SearchScheme::Race, "配置缺省走 Racing");
     }
 
     /// 层1：builder 逐字段生效
