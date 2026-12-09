@@ -204,7 +204,7 @@ pub fn build_trainer(cfg: &Config) -> Result<RandomTrainer> {
 ///
 /// 引擎自己不打印，诊断经 `log` 门面与 `umaai_core::diag` 出来后落到这里；不装日志器时
 /// 这些记录被静默丢弃。级别放在共享状态上，重复初始化（测试里多次调用）不报错且即时生效。
-struct StderrLogger;
+pub struct StderrLogger;
 
 /// 生效的日志级别（`enabled` 每次读取，重装日志器后新级别也会作用到已装实例）
 static LEVEL: Mutex<log::LevelFilter> = Mutex::new(log::LevelFilter::Off);
@@ -229,7 +229,7 @@ impl log::Log for StderrLogger {
 }
 
 /// 按级别名装日志器（级别名非法即报错，与配置层严格口径一致）
-fn init_logger(level_name: &str) -> Result<()> {
+pub fn init_logger(level_name: &str) -> Result<()> {
     let filter = match level_name.to_ascii_lowercase().as_str() {
         "off" => log::LevelFilter::Off,
         "error" => log::LevelFilter::Error,

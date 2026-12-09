@@ -9,6 +9,24 @@
 //!
 //! 与上游 URA 的 `StatusToPoint` 同源：0–2803 与旧评分表逐位一致，
 //! 高段按公式外推，替代「越界饱和到表末」。
+//!
+//! 0–4095 走预计算表（首次查询填充），更大值回退公式；两条路径逐位一致。
+
+use std::sync::OnceLock;
+
+/// 0–4095 的预计算表（首次查询时填充）
+static TABLE: OnceLock<[i32; 4096]> = OnceLock::new();
+
+/// 预计算表（首查填充；表值由 [`formula`] 生成）
+fn table() -> &'static [i32; 4096] {
+    TABLE.get_or_init(|| {
+        let mut table = [0i32; 4096];
+        for (status, slot) in table.iter_mut().enumerate() {
+            *slot = formula(status as i32);
+        }
+        table
+    })
+}
 
 /// 0–1200 段各 50 点档的斜率（十分之一分/点），末档 51 点。
 const LOW_RATES: [i64; 24] = [
@@ -74,13 +92,21 @@ fn high(step: i64) -> i64 {
 
 /// 计算单项原始属性对应的终局评价分。
 ///
-/// 负数按 0 处理；结果超出 `i32` 时饱和到 `i32::MAX`。中间量用 `i64`，
-/// 不依赖任何数据表，也没有属性上限。
+/// 0–4095 走预计算表；更大值回退公式。负数按 0 处理；结果超出 `i32` 时饱和到
+/// `i32::MAX`。中间量用 `i64`，没有属性上限。
 #[must_use]
 pub fn status_point(status: i32) -> i32 {
     if status <= 0 {
         return 0;
     }
+    match usize::try_from(status) {
+        Ok(index) if index < 4096 => table()[index],
+        _ => formula(status),
+    }
+}
+
+/// 公式本体（表填充与表外回退共用）
+fn formula(status: i32) -> i32 {
     let step = step_of(status);
     let point = if step <= 1200 {
         low(step)
@@ -127,6 +153,25 @@ mod tests {
         ];
         for (status, want) in cases {
             assert_eq!(status_point(status), want, "status={status}");
+        }
+    }
+
+    /// 层1：表内与表外都和公式逐点一致（10⁵ 组随机大值）
+    #[test]
+    fn test_status_point_table_matches_formula() {
+        for status in 0..6000 {
+            assert_eq!(status_point(status), formula(status), "status={status}");
+        }
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..100_000 {
+            let status = (next() % 100_000) as i32;
+            assert_eq!(status_point(status), formula(status), "case={case} status={status}");
         }
     }
 

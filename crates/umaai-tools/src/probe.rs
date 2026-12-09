@@ -86,6 +86,17 @@ pub(crate) fn run_search(
     seed: u64,
 ) -> Result<Report> {
     let root_score = game.search_score(search_cfg.pt_favor_rate)?;
+    let (out, probe) = run_search_raw(game, actions, search_cfg, seed)?;
+    Ok(report_from(&probe, &out, root_score))
+}
+
+/// 在给定局面上跑一次搜索，返回原始输出与成本探针（逐回合观测复用）
+pub(crate) fn run_search_raw(
+    game: &BasicGame,
+    actions: &[BasicAction],
+    search_cfg: &SearchConfig,
+    seed: u64,
+) -> Result<(SearchOutput<BasicAction>, SearchProbe)> {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let mut rng = StdRng::seed_from_u64(seed);
     let search = FlatSearch::<BasicGame>::new(search_cfg.clone()).with_probe(sink.clone());
@@ -95,7 +106,7 @@ pub(crate) fn run_search(
         let mut probes = sink.lock().map_err(|err| anyhow!("探针锁中毒: {err}"))?;
         probes.pop().ok_or_else(|| anyhow!("内核未记录成本探针"))?
     };
-    Ok(report_from(&probe, &out, root_score))
+    Ok((out, probe))
 }
 
 /// 把内核探针与搜索结果拼成观测记录

@@ -27,8 +27,8 @@ const RACE_GRADES: [i32; 72] = [
 const UMA_ID: u32 = 100101;
 const DECK: [u32; 6] = [302424, 302464, 302484, 302564, 302574, 302644];
 
-/// 每候选搜索次数：小规模，只守结构与可复现性
-const SEARCH_N: usize = 4;
+/// 每候选搜索次数：D5 下限 512，守结构与可复现性
+const SEARCH_N: usize = 512;
 
 /// 夹具的规则主种子与决策流种子（与 `basic_game` 端到端同参数）
 const SEED: u64 = 42;

@@ -4,6 +4,7 @@
 //! 终局多维观测另由 `search::terminal` 承载，两者互不影响。
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use anyhow::{Result, ensure};
@@ -17,8 +18,8 @@ use super::terminal::NoTerminalStats;
 /// 「同分样本共用一个排名中点」实现，与旧直方图逐位一致；不再受分数上界约束。
 #[derive(Debug, Clone)]
 pub struct ActionResult {
-    /// 原始分数样本（非负、按整数截断，与旧直方图桶口径一致）
-    samples: Vec<u32>,
+    /// 分数桶（非负、按整数截断；分数 → 次数，按分数升序迭代）
+    buckets: BTreeMap<u32, u32>,
     /// 模拟次数
     num: u32,
     /// 分数总和
@@ -43,7 +44,7 @@ impl ActionResult {
     /// 创建空的搜索结果
     pub fn new() -> Self {
         Self {
-            samples: Vec::new(),
+            buckets: BTreeMap::new(),
             num: 0,
             sum: 0.0,
             sum_sq: 0.0,
@@ -62,7 +63,7 @@ impl ActionResult {
         self.sum_sq += score * score;
         self.min_score = self.min_score.min(score);
         self.max_score = self.max_score.max(score);
-        self.samples.push(score.max(0.0) as u32);
+        *self.buckets.entry(score.max(0.0) as u32).or_insert(0) += 1;
         self.cached_weighted.set(None);
     }
 
@@ -123,27 +124,21 @@ impl ActionResult {
 
     /// 不含缓存的加权平均分计算
     ///
-    /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权；
-    /// 与旧直方图逐位一致，但不再有分数上界。
+    /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权。
+    /// 按分数桶升序迭代（桶内计数直接给出同分组大小），不再每次 clone + 排序原始样本；
+    /// 浮点累加顺序与排序版逐项相同，结果逐位一致。
     fn compute_weighted_mean(&self, radical_factor: f64) -> f64 {
         let n_inv = 1.0 / self.num as f64;
-        let mut sorted = self.samples.clone();
-        sorted.sort_unstable();
         let mut index = 0usize;
         let mut weighted_sum = 0.0;
         let mut weight_total = 0.0;
-        while index < sorted.len() {
-            let score = sorted[index];
-            let mut end = index;
-            while end < sorted.len() && sorted[end] == score {
-                end += 1;
-            }
-            let count = (end - index) as f64;
+        for (&score, &count) in &self.buckets {
+            let count = f64::from(count);
             let rank_ratio = (index as f64 + 0.5 * count) * n_inv;
             let weight = rank_ratio.powf(radical_factor);
             weighted_sum += weight * count * f64::from(score);
             weight_total += weight * count;
-            index = end;
+            index += count as usize;
         }
 
         if weight_total > 0.0 {
@@ -323,6 +318,67 @@ pub struct ScoreEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 排序版加权均值（重构前的实现，供 bit-equal 对拍）
+    fn legacy_weighted_mean(samples: &[u32], radical_factor: f64) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let n_inv = 1.0 / samples.len() as f64;
+        let mut sorted = samples.to_vec();
+        sorted.sort_unstable();
+        let mut index = 0usize;
+        let mut weighted_sum = 0.0;
+        let mut weight_total = 0.0;
+        while index < sorted.len() {
+            let score = sorted[index];
+            let mut end = index;
+            while end < sorted.len() && sorted[end] == score {
+                end += 1;
+            }
+            let count = (end - index) as f64;
+            let rank_ratio = (index as f64 + 0.5 * count) * n_inv;
+            let weight = rank_ratio.powf(radical_factor);
+            weighted_sum += weight * count * f64::from(score);
+            weight_total += weight * count;
+            index = end;
+        }
+        if weight_total > 0.0 {
+            weighted_sum / weight_total
+        } else {
+            sorted.iter().map(|&score| f64::from(score)).sum::<f64>() / sorted.len() as f64
+        }
+    }
+
+    /// 层1：桶遍历与排序版逐位一致（10⁵ 个随机样本点，含同分重复与激进度 0）
+    #[test]
+    fn test_weighted_mean_buckets_bit_equal() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut points = 0usize;
+        for case in 0..1000 {
+            let n = (next() % 128) as usize;
+            let mut samples = Vec::with_capacity(n);
+            for _ in 0..n {
+                samples.push((next() % 50_000) as u32);
+            }
+            let rf = (next() % 4999 + 1) as f64 / 100.0;
+            let want = legacy_weighted_mean(&samples, rf);
+            let mut result = ActionResult::new();
+            for &score in &samples {
+                result.add(f64::from(score));
+            }
+            let got = result.weighted_mean(rf);
+            assert_eq!(got.to_bits(), want.to_bits(), "case={case} n={n} rf={rf}");
+            points += n;
+        }
+        assert!(points >= 50_000, "样本点不足：{points}");
+    }
 
     /// 层1：等频双峰按排名加权，桶边界沿用钳位口径
     #[test]

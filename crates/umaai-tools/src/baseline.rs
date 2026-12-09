@@ -21,7 +21,7 @@ use umaai_core::Data;
 use umaai_core::data::manifest::SCHEMA_VERSION as DATA_SCHEMA_VERSION;
 use umasim::game::base::basic::BasicGame;
 use umasim::game::{Game, InheritInfo};
-use umasim::search::SearchConfig;
+use umasim::search::{SearchConfig, SearchScheme, TurnTraceBase};
 
 use crate::setup;
 
@@ -47,6 +47,8 @@ pub enum Kind {
     SeedSweep,
     /// 固定根搜索：推进到首个训练决策点后跑一次搜索，记录候选与预算
     SearchRoot,
+    /// 逐回合：推进到指定回合的决策点，每回合跑一次搜索，记录基类型观测
+    TurnTrace,
 }
 
 /// 冻结的跑法输入（自持：不读配置层，故覆盖层改不动基线）
@@ -70,7 +72,13 @@ pub struct Input {
     /// 扫描局数（仅 `seed_sweep` 用；缺省 1）
     #[serde(default = "one")]
     pub runs: u32,
-    /// 搜索参数（仅 `search_root` 用；缺省即报错）
+    /// 根局面回合（仅 `search_root` 用；缺省 0，即首个训练决策点）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_turn: Option<usize>,
+    /// 观测回合（仅 `turn_trace` 用；严格递增，空即报错）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<usize>,
+    /// 搜索参数（仅 `search_root` / `turn_trace` 用；缺省即报错）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchConfig>,
 }
@@ -111,6 +119,17 @@ impl Input {
                 self.search.is_some(),
                 "search_root 必须给出 search 段（搜索预算与口径随基线一起冻结）"
             ),
+            Kind::TurnTrace => {
+                ensure!(
+                    self.search.is_some(),
+                    "turn_trace 必须给出 search 段（搜索预算与口径随基线一起冻结）"
+                );
+                ensure!(!self.turns.is_empty(), "turn_trace 必须给出 turns（观测回合）");
+                ensure!(
+                    self.turns.windows(2).all(|pair| pair[0] < pair[1]),
+                    "turn_trace 的 turns 必须严格递增"
+                );
+            }
         }
         Ok(())
     }
@@ -130,6 +149,23 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
+
+/// 基线档位（按搜索预算推导，不落文件字段）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// 常规 CI（预算 ≤ [`TIER_A_MAX_BUDGET`]）
+    A,
+    /// 夜间 job（预算 ≤ [`TIER_B_MAX_BUDGET`]）
+    B,
+    /// 手动（切默认前跑）
+    C,
+}
+
+/// A 档预算上限（D5 下限 512；留一倍余量给将来的小规模用例）
+pub const TIER_A_MAX_BUDGET: usize = 1024;
+
+/// B 档预算上限
+pub const TIER_B_MAX_BUDGET: usize = 4096;
 
 /// 单项期望：裸值为精确比对，`{value, tol}` 形式带容差
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -191,6 +227,22 @@ pub struct Difference {
     pub detail: String,
 }
 
+/// 按输入的实际搜索预算推导档位（非搜索档归 A）
+#[must_use]
+pub fn tier_of(case: &Case) -> Tier {
+    let budget = case.input.search.as_ref().map_or(0, |search| match search.scheme {
+        SearchScheme::Ucb => search.search_n,
+        SearchScheme::Sh { target_n, .. } => target_n,
+    });
+    if budget <= TIER_A_MAX_BUDGET {
+        Tier::A
+    } else if budget <= TIER_B_MAX_BUDGET {
+        Tier::B
+    } else {
+        Tier::C
+    }
+}
+
 /// 跑一份基线，返回观测事实（要求全局静态数据已初始化）
 pub fn run_case(case: &Case) -> Result<Facts> {
     ensure!(
@@ -210,6 +262,7 @@ pub fn run_case(case: &Case) -> Result<Facts> {
         Kind::FullRun => full_run(&case.input),
         Kind::SeedSweep => seed_sweep(&case.input),
         Kind::SearchRoot => search_root(&case.input),
+        Kind::TurnTrace => turn_trace(&case.input),
     }
 }
 
@@ -240,7 +293,8 @@ fn seed_sweep(input: &Input) -> Result<Facts> {
 /// 固定根搜索：候选预算与均分
 fn search_root(input: &Input) -> Result<Facts> {
     let search = input.search.as_ref().context("search_root 缺少 search 段")?;
-    let (game, actions) = setup::decision_root(input.newgame()?, input.seed)?;
+    let target = i32::try_from(input.root_turn.unwrap_or(0)).context("search_root 的回合坐标超出 i32 范围")?;
+    let (game, actions) = setup::decision_root_at(input.newgame()?, input.seed, target)?;
     let rep = crate::probe::run_search(&game, &actions, search, input.seed)?;
     Ok(BTreeMap::from([
         ("turn".to_string(), json!(rep.turn)),
@@ -253,6 +307,45 @@ fn search_root(input: &Input) -> Result<Facts> {
         ("means".to_string(), json!(rep.means)),
         ("root_score".to_string(), json!(rep.root_score)),
     ]))
+}
+
+/// 逐回合：推进到每个指定回合的决策点，各跑一次搜索，逐列记录基类型观测
+///
+/// 每个回合独立从初始局面推进（`seed` 决定路径），互不继承状态：同一份基线里各行的
+/// 推进成本可分摊，也不会因为前一行改了局面而影响后一行。
+fn turn_trace(input: &Input) -> Result<Facts> {
+    let search = input.search.as_ref().context("turn_trace 缺少 search 段")?;
+    let mut rows = Vec::with_capacity(input.turns.len());
+    for &target in &input.turns {
+        let target = i32::try_from(target).context("turn_trace 的回合坐标超出 i32 范围")?;
+        let (game, actions) = setup::decision_root_at(input.newgame()?, input.seed, target)?;
+        let (out, probe) = crate::probe::run_search_raw(&game, &actions, search, input.seed)?;
+        rows.push(TurnTraceBase::from_search(input.seed, "train", &probe, &out));
+    }
+    Ok(trace_facts(&rows))
+}
+
+/// 基类型行 → 逐列数组（比对时能定位到具体列与下标）
+fn trace_facts(rows: &[TurnTraceBase]) -> Facts {
+    let turns: Vec<usize> = rows.iter().map(|row| row.turn).collect();
+    let surfaces: Vec<&str> = rows.iter().map(|row| row.surface).collect();
+    let candidates: Vec<usize> = rows.iter().map(|row| row.candidates).collect();
+    let expected: Vec<f64> = rows.iter().map(|row| row.expected).collect();
+    let stdev: Vec<f64> = rows.iter().map(|row| row.stdev).collect();
+    let selected: Vec<f64> = rows.iter().map(|row| row.selected).collect();
+    let best: Vec<f64> = rows.iter().map(|row| row.best).collect();
+    let stage_key: Vec<u64> = rows.iter().map(|row| row.stage_key).collect();
+    BTreeMap::from([
+        ("turn".to_string(), json!(turns)),
+        ("seed".to_string(), json!(rows.first().map_or(0, |row| row.seed))),
+        ("surface".to_string(), json!(surfaces)),
+        ("candidates".to_string(), json!(candidates)),
+        ("expected".to_string(), json!(expected)),
+        ("stdev".to_string(), json!(stdev)),
+        ("selected".to_string(), json!(selected)),
+        ("best".to_string(), json!(best)),
+        ("stage_key".to_string(), json!(stage_key)),
+    ])
 }
 
 /// 终局事实
@@ -447,6 +540,8 @@ mod tests {
             race_grades: vec![0; 72],
             seed: 42,
             runs: 1,
+            root_turn: None,
+            turns: Vec::new(),
             search: None,
         }
     }
@@ -547,6 +642,40 @@ mod tests {
         let mut bad = input();
         bad.cards.clear();
         assert!(bad.validate().is_err(), "卡组不得为空");
+    }
+
+    /// 层1：档位由预算推导（非搜索档归 A）
+    #[test]
+    fn test_tier_of() {
+        let mut case = Case {
+            schema_version: SCHEMA_VERSION,
+            case: "x".to_string(),
+            meta: Meta {
+                tool_version: "0".to_string(),
+                data_schema_version: 1,
+                updated: "1970-01-01".to_string(),
+                note: None,
+            },
+            input: input(),
+            expect: BTreeMap::new(),
+        };
+        assert_eq!(tier_of(&case), Tier::A, "非搜索档归 A");
+
+        case.input.search = Some(SearchConfig::default().with_search_n(512));
+        assert_eq!(tier_of(&case), Tier::A);
+
+        case.input.search = Some(SearchConfig::default().with_search_n(2048));
+        assert_eq!(tier_of(&case), Tier::B);
+
+        case.input.search = Some(SearchConfig::default().with_search_n(8192));
+        assert_eq!(tier_of(&case), Tier::C);
+
+        case.input.search = Some(
+            SearchConfig::default()
+                .with_search_n(8192)
+                .with_scheme(SearchScheme::sh(512)),
+        );
+        assert_eq!(tier_of(&case), Tier::A, "SH 读 target_n 而非 search_n");
     }
 
     /// 层1：格式版本不符即拒绝

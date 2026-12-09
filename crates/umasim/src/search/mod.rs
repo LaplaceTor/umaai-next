@@ -8,16 +8,20 @@
 
 pub mod config;
 pub mod flat_search;
+pub mod objective;
 mod par;
 pub mod result;
 pub mod searchable;
 pub mod terminal;
+pub mod turn_trace;
 
 pub use par::supported as parallel_supported;
 
 pub use config::{SearchConfig, SearchScheme};
 pub use flat_search::{FlatSearch, SearchProbe, ShRanking, ShRoundView};
+pub use objective::{Objective, RiskConfig, RiskContext, RiskGate, RiskPick};
 pub use result::{ActionResult, OrderedRollouts, ScoreEntry, SearchOutput};
 pub use searchable::FlatSearchGame;
 pub use terminal::{NamedMetricRef, NoTerminal, NoTerminalStats, RolloutOutcome, TerminalRecord, TerminalStats};
+pub use turn_trace::TurnTraceBase;
 pub use umaai_core::stats::Moments;

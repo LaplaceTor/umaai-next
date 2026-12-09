@@ -285,6 +285,125 @@ pub fn normal_quantile(p: f64) -> f64 {
     }
 }
 
+/// Student-t 分位函数 `t_p(df)`：满足 `P(T ≤ t) = p`（`p ∈ (0, 1)`）
+///
+/// 用不完全 beta 函数算 t 分布 CDF，再对 t 二分求逆；小 df 的厚尾与大 df 的正态
+/// 退化由同一实现覆盖。`df == 0` 或 `p` 越界时返回 `NaN`。
+#[must_use]
+pub fn t_quantile(p: f64, df: u32) -> f64 {
+    if df == 0 || !(0.0..1.0).contains(&p) {
+        return f64::NAN;
+    }
+    let nu = f64::from(df);
+    let mut lo = -1.0e6;
+    let mut hi = 1.0e6;
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if student_t_cdf(mid, nu) < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Student-t 分布 CDF
+fn student_t_cdf(t: f64, nu: f64) -> f64 {
+    let x = nu / (nu + t * t);
+    let half = 0.5 * betai(0.5 * nu, 0.5, x);
+    if t >= 0.0 { 1.0 - half } else { half }
+}
+
+/// 正则化不完全 beta 函数 `I_x(a, b)`
+fn betai(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+/// 不完全 beta 的连分式（修正 Lentz 法）
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_IT: usize = 200;
+    const EPS: f64 = 3.0e-14;
+    const FPMIN: f64 = 1.0e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_IT {
+        let m = m as f64;
+        let m2 = 2.0 * m;
+        let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// `ln Γ(x)`（Lanczos 近似，x > 0）
+fn ln_gamma(x: f64) -> f64 {
+    const G: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        let pi = std::f64::consts::PI;
+        return (pi / (pi * x).sin()).ln() - ln_gamma(1.0 - x);
+    }
+    let x = x - 1.0;
+    let t = x + 7.5;
+    let mut a = G[0];
+    for (i, &c) in G.iter().enumerate().skip(1) {
+        a += c / (x + i as f64);
+    }
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+}
 /// 双侧 p 值（正态近似）：`p = 2 × (1 − Φ(|t|))`
 ///
 /// 与 [`Paired`] 的 CI 用同一套正态近似；`t` 非有限时返回 `1`（无法判定）。
@@ -441,6 +560,46 @@ impl Adjusted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 层1：t 分位对照经典 95% 临界值表（含 df=11 的正确值 2.201）
+    #[test]
+    fn test_t_quantile_anchors() {
+        let cases = [
+            (1, 12.706),
+            (2, 4.303),
+            (3, 3.182),
+            (4, 2.776),
+            (5, 2.571),
+            (6, 2.447),
+            (7, 2.365),
+            (8, 2.306),
+            (9, 2.262),
+            (10, 2.228),
+            (11, 2.201),
+            (12, 2.179),
+            (13, 2.160),
+            (14, 2.145),
+            (15, 2.131),
+            (16, 2.120),
+            (20, 2.086),
+            (25, 2.060),
+            (30, 2.042),
+            (60, 2.000),
+        ];
+        for (df, want) in cases {
+            let got = t_quantile(0.975, df);
+            assert!((got - want).abs() < 1e-3, "df={df}: 期望 {want}，实测 {got}");
+        }
+        // 大 df 收敛到正态分位
+        let z = normal_quantile(0.975);
+        let big = t_quantile(0.975, 100_000);
+        assert!((big - z).abs() < 1e-3, "大 df 应收敛到正态：{big} vs {z}");
+        // 对称性
+        assert!((t_quantile(0.025, 7) + t_quantile(0.975, 7)).abs() < 1e-9);
+        // 非法输入
+        assert!(t_quantile(0.975, 0).is_nan());
+        assert!(t_quantile(1.5, 10).is_nan());
+    }
 
     /// 层1：均值与方差/标准差对手算样本成立
     #[test]

@@ -4,7 +4,7 @@
   "meta": {
     "tool_version": "0.1.0",
     "data_schema_version": 1,
-    "updated": "2026-11-17",
+    "updated": "2026-12-09",
     "note": "基础局固定种子整局：守终局评分 / PT / 五维 / 回合的数值位移"
   },
   "input": {
@@ -112,15 +112,15 @@
   },
   "expect": {
     "five_status": [
-      1154,
-      840,
-      709,
-      742,
-      597
+      1245,
+      649,
+      836,
+      773,
+      657
     ],
-    "pt": 3075,
-    "score": 16387,
-    "skill_score": 510,
+    "pt": 3055,
+    "score": 16406,
+    "skill_score": 0,
     "turn": 77,
     "uma_id": 100101
   }

@@ -4,8 +4,8 @@
   "meta": {
     "tool_version": "0.1.0",
     "data_schema_version": 1,
-    "updated": "2026-11-17",
-    "note": "首个训练决策点的搜索分布：预算压到 16（守内核数值位移，不求搜索精度）"
+    "updated": "2026-12-09",
+    "note": "根回合 0、7 候选、ucb、预算 512"
   },
   "input": {
     "kind": "search_root",
@@ -109,8 +109,9 @@
     ],
     "seed": 42,
     "runs": 1,
+    "root_turn": 0,
     "search": {
-      "search_n": 16,
+      "search_n": 512,
       "max_depth": 0,
       "radical_factor_max": 50.0,
       "use_ucb": true,
@@ -118,44 +119,47 @@
       "search_cpuct": 1.0,
       "expected_search_stdev": 2200.0,
       "record_ordered_rollouts": false,
-      "pt_favor_rate": 2.0
+      "pt_favor_rate": 2.0,
+      "scheme": {
+        "kind": "ucb"
+      }
     }
   },
   "expect": {
-    "best_action": "NormalOuting",
-    "best_idx": 6,
+    "best_action": "Train(4)",
+    "best_idx": 4,
     "candidates": 7,
     "means": {
       "value": [
-        22453.125,
-        22379.625,
-        22292.1875,
-        22288.5625,
-        22221.875,
-        22163.625,
-        22624.3125
+        21873.609375,
+        21842.82421875,
+        21871.3125,
+        22062.7578125,
+        21932.515625,
+        21726.98828125,
+        21916.39453125
       ],
       "tol": 1e-6
     },
     "planned": [
-      16,
-      16,
-      16,
-      16,
-      16,
-      16,
-      16
+      256,
+      256,
+      256,
+      256,
+      512,
+      256,
+      256
     ],
-    "root_score": 2697.0,
+    "root_score": 2187.0,
     "stage_key": 3,
     "succeeded": [
-      16,
-      16,
-      16,
-      16,
-      16,
-      16,
-      16
+      256,
+      256,
+      256,
+      256,
+      512,
+      256,
+      256
     ],
     "turn": 0
   }

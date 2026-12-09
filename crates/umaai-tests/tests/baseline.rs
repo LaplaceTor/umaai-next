@@ -22,8 +22,8 @@ use umaai_tools::baseline::{self, Expect};
 const DIR: &str = "crates/umaai-tests/baselines";
 /// 数据根（相对 workspace 根）
 const DATA_DIR: &str = "gamedata";
-/// 基线份数下限：整局 / 种子扫描 / 固定根搜索各一份
-const MIN_CASES: usize = 3;
+/// A 档基线份数下限：整局 / 种子扫描 / 固定根搜索 / 逐回合 / 多候选规模
+const MIN_CASES: usize = 5;
 
 #[test]
 fn baseline_matches_recorded() -> Result<()> {
@@ -34,8 +34,14 @@ fn baseline_matches_recorded() -> Result<()> {
 
     let mut checker = Checker::new("baseline 基线判定");
     let mut drift_guard = false;
+    let mut a_cases = 0usize;
     for path in &files {
         let case = baseline::load_case(path)?;
+        // 常规 CI 只跑 A 档；B/C 档（2048 / 8192 预算）走夜间 job 或手动
+        if baseline::tier_of(&case) != baseline::Tier::A {
+            continue;
+        }
+        a_cases += 1;
         let facts = baseline::run_case(&case)?;
         let diffs = baseline::compare(&facts, &case.expect);
         for d in &diffs {
@@ -62,7 +68,10 @@ fn baseline_matches_recorded() -> Result<()> {
             );
         }
     }
-    checker.check(files.len() >= MIN_CASES, &format!("基线份数不少于 {MIN_CASES}"));
+    checker.check(
+        a_cases >= MIN_CASES,
+        &format!("A 档基线份数不少于 {MIN_CASES}（实测 {a_cases}）"),
+    );
     checker.finish()
 }
 
