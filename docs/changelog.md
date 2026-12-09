@@ -7,6 +7,7 @@
 - 新增 `search::objective`（Mean / Risk 风险目标、`RiskConfig` / `RiskGate` / `RiskContext`）、`TurnTraceBase`（逐回合 9 字段观测）与 `stats::t_quantile`（不完全 beta + 二分）
 - `ActionResult` 改分数桶（`BTreeMap`）替代 clone + sort，`status_point` 加 4096 项预计算表；两处 bit-equal 单测
 - 基线体系：`Kind::TurnTrace`、tier 由搜索预算推导、`search_root` 支持指定根回合；A 档 15 份（含 race），`search_smoke` 预算 512
+- 零漂移运气追踪下沉到 `umaai_core::luck`（`LuckTracker`，总回合数改构造参数）；删除 `umaai` 旧 `luck` / `record` 模块与 `DecisionRecord.luck`，`Session` 不再挂运气分
 
 ## 2026-12-03
 - `UmaData` 新增马娘场地 / 距离适性字段（`proper_ground` 草·泥、`proper_distance` 短·英里·中·长），协议原值 1–8 = G–S，缺失为空数组；`validate` 校验长度与取值范围

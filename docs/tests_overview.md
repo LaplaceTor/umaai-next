@@ -7,7 +7,7 @@
 | 层 | 位置 | 判定方式 |
 |---|---|---|
 | L1 单元 | 各 crate `src/` 内联 `#[cfg(test)]` | `assert` |
-| L2 模块集成 | `umaai-core/tests/data_load.rs`、`umaai/tests/{channel,config,luck,protocol,runner}.rs`、`umaai-update/tests/update_flow.rs` | `print` + `Checker`/`Checks`（返回 `Result`） |
+| L2 模块集成 | `umaai-core/tests/data_load.rs`、`umaai/tests/{channel,config,protocol,runner}.rs`、`umaai-update/tests/update_flow.rs` | `print` + `Checker`/`Checks`（返回 `Result`） |
 | L3 跨 crate 端到端 | `umaai-tests/tests/{basic_game,cli_smoke,rule_streams,runner_basic,search_smoke,session_basic,smoke,status_score,tools_smoke}.rs` | `print` + `Checker`（返回 `Result`） |
 | L4 baseline | `umaai-tests/tests/baseline.rs` + `umaai-tests/baselines/*.json` | 逐项容差比对（返回 `Err`） |
 

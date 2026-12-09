@@ -8,8 +8,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::luck::LuckScoreSnapshot;
-
 /// 一个候选动作
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
@@ -19,16 +17,6 @@ pub struct Candidate {
     pub score: Option<f64>,
     /// 该候选的搜索次数；无评分路径记 0
     pub n: u32,
-}
-
-/// 运气分挂载：本回合快照 + 逐候选相对本回合基线的偏差
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LuckAttach {
-    /// 本回合运气分快照
-    pub snapshot: LuckScoreSnapshot,
-    /// 每候选的 `score − 本回合基线`；与 [`DecisionRecord::candidates`] 同长同序，
-    /// 未评分候选记 `None`
-    pub action_luck: Vec<Option<f64>>,
 }
 
 /// 一次决策的上下文
@@ -42,8 +30,6 @@ pub struct DecisionRecord {
     pub action_desc: String,
     /// 候选列表；无评分路径可为空
     pub candidates: Vec<Candidate>,
-    /// 运气分挂载；未挂（无评分路径或调用方跳过）时为 `None`
-    pub luck: Option<LuckAttach>,
     /// 剧本自定义附加字段
     pub extra: Option<serde_json::Value>,
 }
@@ -56,7 +42,6 @@ impl DecisionRecord {
             action_index: 0,
             action_desc: action_desc.into(),
             candidates: vec![],
-            luck: None,
             extra: None,
         }
     }
@@ -116,7 +101,6 @@ mod tests {
             action_desc: "a".to_string(),
             // (100×3 + 200×1) / 4 = 125
             candidates: vec![candidate(Some(100.0), 3), candidate(Some(200.0), 1)],
-            luck: None,
             extra: None,
         };
         assert_eq!(rec.baseline_score(), 125.0);
@@ -131,7 +115,6 @@ mod tests {
             action_index: 0,
             action_desc: "a".to_string(),
             candidates: vec![candidate(Some(100.0), 0), candidate(Some(200.0), 0)],
-            luck: None,
             extra: None,
         };
         assert_eq!(rec.baseline_score(), 150.0);
@@ -145,7 +128,6 @@ mod tests {
             action_index: 0,
             action_desc: "a".to_string(),
             candidates: vec![candidate(Some(100.0), 2), candidate(None, 8)],
-            luck: None,
             extra: None,
         };
         assert_eq!(rec.baseline_score(), 100.0);

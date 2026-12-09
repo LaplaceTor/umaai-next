@@ -228,7 +228,6 @@ fn train_record() -> DecisionRecord {
                 n: 4,
             },
         ],
-        luck: None,
         extra: None,
     }
 }
@@ -327,11 +326,6 @@ fn session_frame_sequence_end_to_end() -> Result<()> {
         o1.decision.as_ref().map(|d| d.kind.as_str()) == Some("train"),
         "训练决策已记录且类别为 train",
     );
-    c.check(
-        o1.decision.as_ref().is_some_and(|d| d.luck.is_some()),
-        "带评分决策挂上运气分快照",
-    );
-    c.check(o1.turn_luck.is_none(), "首个回合运气为空（没有上一回合基线）");
     c.check(epoch == Some(EPOCH), "局号取自帧");
     c.check(counts == (6, 2), "六帧、两条决策（训练 + 多选项事件）");
 

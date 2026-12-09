@@ -151,10 +151,7 @@ fn rng_seed_probe_production_paths_and_formulae() -> Result<()> {
         hex(fork_turn_fixed),
         hex(fork_event)
     );
-    assert_eq!(
-        fork_turn_fixed,
-        derive_seed(rollout_seed, &[turn, TURN_FIXED_TAG])
-    );
+    assert_eq!(fork_turn_fixed, derive_seed(rollout_seed, &[turn, TURN_FIXED_TAG]));
     assert_eq!(fork_event, derive_seed(rollout_seed, &[turn, EVENT_TAG]));
 
     let mut reset_game = game.clone();
@@ -258,8 +255,7 @@ fn rng_seed_probe_decision_tag_and_crn_samples() -> Result<()> {
             let bare_master = derive_seed(master, &[turn as u64]);
             let legacy_master = historical_xor(master, &[turn as u64]);
             let (bare, bare_event, bare_strategy) = distribution_for(master, turn, Some(bare_master))?;
-            let (legacy, legacy_event, legacy_strategy) =
-                distribution_for(master, turn, Some(legacy_master))?;
+            let (legacy, legacy_event, legacy_strategy) = distribution_for(master, turn, Some(legacy_master))?;
             assert_eq!(bare_event, current_event, "bare TurnFixed 候选不得改变事件流");
             assert_eq!(bare_strategy, current_strategy, "bare TurnFixed 候选不得改变策略流");
             assert_eq!(legacy_event, current_event, "legacy TurnFixed 候选不得改变事件流");

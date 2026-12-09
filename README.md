@@ -8,7 +8,7 @@
 |---|---|
 | `umaai-core` | 核心层：纯 schema/DTO、`DataSource` 数据加载、RNG 三流、CRN、统计原语与诊断宏（零重依赖） |
 | `umasim` | 计算层：`Game` / `Person` / `ActionEnum` / `Trainer` 契约、`BaseGame` 状态底座与 `FlatSearch` 搜索框架 |
-| `umaai` | 引擎层：`Runner` 主循环、`Session` 帧驱动会话、协议解析、`Config` 覆盖层与 `luck` / `record` |
+| `umaai` | 引擎层：`Runner` 主循环、`Session` 帧驱动会话、协议解析与 `Config` 覆盖层 |
 | `umaai-cli` | 终端样例面：呈现原语、`PrintFrontend` 与 `umaai-cli` bin |
 | `umaai-tools` | 离线工具面：跑批、探针、基线、`compare`、组卡/测卡与 `umaai-tools` bin（`publish = false`） |
 | `umaai-tests` | 测试面：跨 crate 集成、端到端冒烟与 L4 基线自动判定（`publish = false`） |

@@ -28,8 +28,6 @@ use crate::protocol::base::{BaseParams, FrameNote, FrameOutcome, parse_base_stat
 use crate::protocol::channel::FileChannel;
 use crate::protocol::channel::{ChannelNote, FrameKind, RawFrame};
 use crate::protocol::final_score::FinalScoreFrame;
-use crate::luck::NoBaseline;
-use crate::record::LuckScorer;
 use crate::runner::Summary;
 
 /// 帧 `source` 取该值时按事件帧路由，其余值一律走训练决策
@@ -53,8 +51,6 @@ pub struct StepOutcome {
     pub route: FrameRoute,
     /// 本帧产生的决策（无决策 = `None`）
     pub decision: Option<DecisionRecord>,
-    /// 本帧决策的回合运气分（仅带评分决策挂载）
-    pub turn_luck: Option<f64>,
     /// 终局帧裁决结果（仅终局帧）
     pub final_frame: Option<FinalFrameOutcome>,
     /// 帧解析中的非致命问题（事件数值缺失等）
@@ -115,7 +111,6 @@ where
     params: BaseParams<'a>,
     build: Box<dyn FnMut(BaseGame) -> Result<G> + 'a>,
     rng: StdRng,
-    scorer: LuckScorer,
     epoch: Option<u64>,
     frames: usize,
     decisions: usize,
@@ -144,7 +139,6 @@ impl<'a, G: Game, T: Trainer<G>> Session<'a, G, T> {
             params,
             build: Box::new(build),
             rng: StdRng::seed_from_u64(cfg.sim.seed),
-            scorer: LuckScorer::new(cfg.record.luck_turn_bonus),
             epoch: None,
             frames: 0,
             decisions: 0,
@@ -250,11 +244,10 @@ impl<'a, G: Game, T: Trainer<G>> Session<'a, G, T> {
         self.fe.on_stage_end();
         let multi = res?;
 
-        let (decision, turn_luck) = self.record(route, multi, epoch, game.turn(), game.max_turn());
+        let decision = self.record(route, multi);
         Ok(StepOutcome {
             route,
             decision,
-            turn_luck,
             final_frame: None,
             notes,
         })
@@ -279,34 +272,16 @@ impl<'a, G: Game, T: Trainer<G>> Session<'a, G, T> {
         Ok(multi)
     }
 
-    /// 取走本帧决策：事件帧仅「多选项」记且不挂运气分；训练帧按评分挂运气分
-    fn record(
-        &mut self,
-        route: FrameRoute,
-        multi: bool,
-        epoch: u64,
-        turn: i32,
-        _max_turn: i32,
-    ) -> (Option<DecisionRecord>, Option<f64>) {
+    /// 取走本帧决策：事件帧仅「多选项」记
+    fn record(&mut self, route: FrameRoute, multi: bool) -> Option<DecisionRecord> {
         if route == FrameRoute::Event && !multi {
-            return (None, None);
+            return None;
         }
-        let Some(src) = self.src else {
-            return (None, None);
-        };
-        let Some(mut rec) = src.take_decision() else {
-            return (None, None);
-        };
-        let luck = match route {
-            FrameRoute::Training => {
-            let value = rec.baseline_score();
-            self.scorer.attach(&mut rec, epoch, turn, value, &NoBaseline)
-        }
-            _ => None,
-        };
+        let src = self.src?;
+        let rec = src.take_decision()?;
         self.decisions += 1;
         self.fe.on_decision(&rec);
-        (Some(rec), luck)
+        Some(rec)
     }
 
     /// 终局帧：契约必填（解析失败即报错）→ 三道闸裁决
@@ -316,7 +291,6 @@ impl<'a, G: Game, T: Trainer<G>> Session<'a, G, T> {
         Ok(StepOutcome {
             route: FrameRoute::FinalScore,
             decision: None,
-            turn_luck: None,
             final_frame: Some(outcome),
             notes: vec![],
         })
