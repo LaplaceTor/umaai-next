@@ -89,6 +89,31 @@ fn one() -> u32 {
 }
 
 impl Input {
+    /// 搜索参数（缺省即报错）
+    fn search_config(&self, kind: &str) -> Result<&SearchConfig> {
+        self.search
+            .as_ref()
+            .with_context(|| format!("{kind} 缺少 search 段（搜索预算与口径随基线一起冻结）"))
+    }
+
+    /// 根局面回合（缺省 0，即首个训练决策点）
+    fn root_turn_or_zero(&self) -> usize {
+        self.root_turn.unwrap_or(0)
+    }
+
+    /// 观测回合（`turn_trace` 用）
+    fn observed_turns(&self) -> &[usize] {
+        &self.turns
+    }
+
+    /// 实际搜索预算（`uniform` / `ucb` 取 `search_n`，`sh` 取 `target_n`）
+    fn budget(&self) -> usize {
+        self.search.as_ref().map_or(0, |search| match search.scheme {
+            SearchScheme::Ucb => search.search_n,
+            SearchScheme::Sh { target_n, .. } => target_n,
+        })
+    }
+
     /// 按输入构造一局（基线不使用配置层，参数全部来自文件）
     ///
     /// 输入的种子同时作为**规则主种子**：规则流按 `(master, 回合)` 派生，基线因此把
@@ -230,10 +255,7 @@ pub struct Difference {
 /// 按输入的实际搜索预算推导档位（非搜索档归 A）
 #[must_use]
 pub fn tier_of(case: &Case) -> Tier {
-    let budget = case.input.search.as_ref().map_or(0, |search| match search.scheme {
-        SearchScheme::Ucb => search.search_n,
-        SearchScheme::Sh { target_n, .. } => target_n,
-    });
+    let budget = case.input.budget();
     if budget <= TIER_A_MAX_BUDGET {
         Tier::A
     } else if budget <= TIER_B_MAX_BUDGET {
@@ -292,8 +314,8 @@ fn seed_sweep(input: &Input) -> Result<Facts> {
 
 /// 固定根搜索：候选预算与均分
 fn search_root(input: &Input) -> Result<Facts> {
-    let search = input.search.as_ref().context("search_root 缺少 search 段")?;
-    let target = i32::try_from(input.root_turn.unwrap_or(0)).context("search_root 的回合坐标超出 i32 范围")?;
+    let search = input.search_config("search_root")?;
+    let target = i32::try_from(input.root_turn_or_zero()).context("search_root 的回合坐标超出 i32 范围")?;
     let (game, actions) = setup::decision_root_at(input.newgame()?, input.seed, target)?;
     let rep = crate::probe::run_search(&game, &actions, search, input.seed)?;
     Ok(BTreeMap::from([
@@ -314,9 +336,10 @@ fn search_root(input: &Input) -> Result<Facts> {
 /// 每个回合独立从初始局面推进（`seed` 决定路径），互不继承状态：同一份基线里各行的
 /// 推进成本可分摊，也不会因为前一行改了局面而影响后一行。
 fn turn_trace(input: &Input) -> Result<Facts> {
-    let search = input.search.as_ref().context("turn_trace 缺少 search 段")?;
-    let mut rows = Vec::with_capacity(input.turns.len());
-    for &target in &input.turns {
+    let search = input.search_config("turn_trace")?;
+    let turns = input.observed_turns();
+    let mut rows = Vec::with_capacity(turns.len());
+    for &target in turns {
         let target = i32::try_from(target).context("turn_trace 的回合坐标超出 i32 范围")?;
         let (game, actions) = setup::decision_root_at(input.newgame()?, input.seed, target)?;
         let (out, probe) = crate::probe::run_search_raw(&game, &actions, search, input.seed)?;

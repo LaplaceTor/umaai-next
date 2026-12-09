@@ -5,9 +5,11 @@
 //!
 //! 本类型不跑局：构造方负责推进到决策点并调用搜索，这里只做观测的规范化。
 
+use std::fmt::Display;
+
 use serde::Serialize;
 
-use crate::search::{ActionResult, SearchOutput, SearchProbe};
+use crate::search::{SearchOutput, SearchProbe};
 
 /// 单个决策点的搜索观测（基类型）
 ///
@@ -40,16 +42,18 @@ impl TurnTraceBase {
     ///
     /// 中选候选按 `out.best_action_idx` 取（加权均值口径），不是调用方实际执行的动作。
     #[must_use]
-    pub fn from_search<A, D>(seed: u64, surface: &'static str, probe: &SearchProbe, out: &SearchOutput<A, D>) -> Self {
-        let chosen = out.action_results.get(out.best_action_idx);
-        let expected = chosen.map_or(0.0, |result| result.weighted_mean(out.radical_factor));
-        let stdev = chosen.map_or(0.0, ActionResult::stdev);
-        let selected = chosen.map_or(0.0, ActionResult::mean);
-        let best = out
-            .action_results
-            .iter()
-            .map(ActionResult::mean)
-            .fold(f64::NEG_INFINITY, f64::max);
+    pub fn from_search<A: Display, D>(
+        seed: u64,
+        surface: &'static str,
+        probe: &SearchProbe,
+        out: &SearchOutput<A, D>,
+    ) -> Self {
+        let scores = out.to_scores();
+        let chosen = scores.get(out.best_action_idx);
+        let expected = chosen.map_or(0.0, |entry| entry.weighted_mean);
+        let stdev = chosen.map_or(0.0, |entry| entry.stdev);
+        let selected = chosen.map_or(0.0, |entry| entry.mean);
+        let best = scores.iter().map(|entry| entry.mean).fold(f64::NEG_INFINITY, f64::max);
         Self {
             turn: probe.turn,
             seed,
