@@ -188,6 +188,58 @@ impl SearchProbe {
     }
 }
 
+/// Racing 首轮批次样本数（与剧本 `RACE_INIT_N` 一致）
+const RACE_INIT_N: usize = 64;
+
+/// Racing 触发统计显著性淘汰所需的最小有效配对数（与剧本 `RACE_MIN_PAIRED` 一致）
+const RACE_MIN_PAIRED: usize = 32;
+
+/// Racing 的 Z 阈值：随累计样本量递增收紧（与剧本 `race_z_threshold` 一致）
+fn race_z_threshold(n_planned: usize) -> f64 {
+    if n_planned < 128 {
+        3.5
+    } else if n_planned < 256 {
+        3.25
+    } else if n_planned < 1024 {
+        3.0
+    } else {
+        2.75
+    }
+}
+
+/// 在共同有效且有限的 CRN 槽位上计算 `a - b` 的配对差分统计 `(有效配对数, 差分均值, 配对标准误)`
+fn race_paired_diff(a: &[Option<f64>], b: &[Option<f64>]) -> (usize, f64, f64) {
+    let mut count = 0usize;
+    let mut sum = 0.0;
+    for (va, vb) in a.iter().zip(b.iter()) {
+        if let (Some(x), Some(y)) = (*va, *vb)
+            && x.is_finite()
+            && y.is_finite()
+        {
+            sum += x - y;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return (0, 0.0, 0.0);
+    }
+    let mean = sum / count as f64;
+    if count == 1 {
+        return (1, mean, 0.0);
+    }
+    let mut ss = 0.0;
+    for (va, vb) in a.iter().zip(b.iter()) {
+        if let (Some(x), Some(y)) = (*va, *vb)
+            && x.is_finite()
+            && y.is_finite()
+        {
+            let diff = (x - y) - mean;
+            ss += diff * diff;
+        }
+    }
+    let se = (ss / ((count - 1) as f64 * count as f64)).max(0.0).sqrt();
+    (count, mean, se)
+}
 /// 计算 `ceil(log2(n))`（`n <= 1` 时返回 `0`）
 fn ceil_log2(n: usize) -> usize {
     if n <= 1 {
@@ -581,6 +633,28 @@ where
             SearchScheme::Sh { target_n, eliminate_z, final_z } => {
                 let params = ShParams { target_n, eliminate_z, final_z };
                 let outcome = self.search_sh(game, actions, radical_factor, &seeds, &rollout, params, ranker)?;
+                let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
+                    planned: outcome.planned,
+                    succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
+                    failed: outcome.failed,
+                });
+                let mut out = SearchOutput::with_terminals_and_best(
+                    actions.to_vec(),
+                    outcome.action_results,
+                    outcome.terminal_results,
+                    radical_factor,
+                    outcome.best_action_idx,
+                )?;
+                if record {
+                    out.ordered_rollouts = Some(OrderedRollouts {
+                        root_seed: seeds.root(),
+                        per_candidate: outcome.ordered_scores,
+                    });
+                }
+                (out, probe_counts, outcome.sh_rounds)
+            }
+            SearchScheme::Race => {
+                let outcome = self.search_race(game, actions, radical_factor, &seeds, &rollout)?;
                 let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
                     planned: outcome.planned,
                     succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
@@ -1044,6 +1118,121 @@ where
         })
     }
 
+    /// 自适应 CRN 配对 Racing（逐位对齐剧本 `run_race_search_inner` 的无 D-ARC 路径）
+    ///
+    /// 从 [`RACE_INIT_N`] 起步按倍增批次推进至 `search_n`；所有存活候选共享同索引 CRN 种子，
+    /// 每轮以加权均值头名为基准，淘汰「配对样本足够且差分均值显著为正」的候选；
+    /// 仅剩 1 个存活候选或预算耗尽即终止。
+    fn search_race<F, T>(
+        &self,
+        game: &G,
+        actions: &[G::Action],
+        radical_factor: f64,
+        seeds: &RolloutSeeds,
+        rollout: &F,
+    ) -> Result<ShOutcome<T::Stats>>
+    where
+        T: TerminalRecord,
+        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+    {
+        let num_actions = actions.len();
+        let target_n = self.config.search_n.max(1);
+        let mut action_results: Vec<ActionResult> = (0..num_actions).map(|_| ActionResult::new()).collect();
+        let mut terminal_results: Vec<T::Stats> = (0..num_actions).map(|_| T::Stats::default()).collect();
+        let mut ordered_scores: Vec<Vec<Option<f64>>> = (0..num_actions).map(|_| Vec::new()).collect();
+        let mut planned = vec![0usize; num_actions];
+        let mut failed = vec![0usize; num_actions];
+        let mut alive: Vec<usize> = (0..num_actions).collect();
+        let mut n_planned = 0usize;
+        let mut race_rounds: Vec<Vec<usize>> = Vec::new();
+        let best_action_idx: usize;
+
+        loop {
+            let next_target = if n_planned == 0 {
+                RACE_INIT_N.min(target_n)
+            } else {
+                (n_planned * 2).min(target_n)
+            };
+            let batch = next_target.saturating_sub(n_planned);
+            let offset = n_planned;
+
+            let batches: Vec<Vec<Result<RolloutOutcome<T>>>> = if self.parallel {
+                par::try_map_slice(&alive, |&idx| {
+                    Ok(self.simulate_batch(game, &actions[idx], batch, seeds, offset, rollout))
+                })?
+            } else {
+                alive
+                    .iter()
+                    .map(|&idx| self.simulate_batch(game, &actions[idx], batch, seeds, offset, rollout))
+                    .collect()
+            };
+            for (&idx, outcomes) in alive.iter().zip(batches) {
+                planned[idx] += batch;
+                self.apply_sh_batch(
+                    idx,
+                    offset,
+                    outcomes,
+                    &mut action_results[idx],
+                    &mut terminal_results[idx],
+                    &mut ordered_scores[idx],
+                    &mut failed[idx],
+                )?;
+            }
+            n_planned = next_target;
+
+            alive.retain(|&idx| action_results[idx].count() > 0);
+            if alive.is_empty() {
+                bail!("所有存活候选动作的 rollout 均失败，搜索结果不可用");
+            }
+
+            let leader = alive
+                .iter()
+                .copied()
+                .max_by(|&a, &b| {
+                    action_results[a]
+                        .weighted_mean(radical_factor)
+                        .total_cmp(&action_results[b].weighted_mean(radical_factor))
+                        .then_with(|| b.cmp(&a))
+                })
+                .unwrap_or(alive[0]);
+
+            if alive.len() == 1 || n_planned >= target_n {
+                race_rounds.push(alive.clone());
+                best_action_idx = leader;
+                break;
+            }
+
+            let z = race_z_threshold(n_planned);
+            let leader_wmean = action_results[leader].weighted_mean(radical_factor);
+            alive.retain(|&idx| {
+                if idx == leader {
+                    return true;
+                }
+                if action_results[idx].weighted_mean(radical_factor) >= leader_wmean {
+                    return true;
+                }
+                let (pair_count, mean_d, paired_se) = race_paired_diff(&ordered_scores[leader], &ordered_scores[idx]);
+                !(pair_count >= RACE_MIN_PAIRED && mean_d > 0.0 && mean_d >= z * paired_se)
+            });
+            race_rounds.push(alive.clone());
+
+            if alive.len() == 1 {
+                best_action_idx = alive[0];
+                break;
+            }
+        }
+
+        Self::warn_failure_count(failed.iter().sum(), "RACE");
+        Ok(ShOutcome {
+            action_results,
+            terminal_results,
+            ordered_scores,
+            planned,
+            failed,
+            best_action_idx,
+            sh_rounds: race_rounds,
+        })
+    }
     /// 对单个候选保序执行一批 `n` 次 rollout（供 SH 轮次并行调度复用）
     fn simulate_batch<F, T>(
         &self,
@@ -1343,6 +1532,184 @@ mod tests {
         Ok(())
     }
 
+    /// 层1：Racing 的 Z 阈值阶梯与配对差分公式
+    #[test]
+    fn race_z_threshold_and_paired_diff_math() {
+        assert_eq!(race_z_threshold(64), 3.5);
+        assert_eq!(race_z_threshold(127), 3.5);
+        assert_eq!(race_z_threshold(128), 3.25);
+        assert_eq!(race_z_threshold(255), 3.25);
+        assert_eq!(race_z_threshold(256), 3.0);
+        assert_eq!(race_z_threshold(1023), 3.0);
+        assert_eq!(race_z_threshold(1024), 2.75);
+
+        let a = vec![Some(100.0), Some(110.0), None, Some(120.0), Some(130.0)];
+        let b = vec![Some(90.0), Some(102.0), Some(99.0), Some(108.0), Some(120.0)];
+        let (n, mean, se) = race_paired_diff(&a, &b);
+        assert_eq!(n, 4);
+        assert!((mean - 10.0).abs() < 1e-12);
+        assert!((se - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+    }
+
+    /// 合成分数：动作相关噪声（差分有方差，避免恒被淘汰）
+    fn synth_score(action_idx: usize, seed: u64) -> f64 {
+        let mut h = seed ^ (action_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        h ^= h >> 33;
+        (h % 10_000) as f64
+    }
+
+    /// 层1：显著劣势候选在首轮即被淘汰，预算提前终止
+    #[test]
+    fn race_eliminates_dominated_candidate_and_early_stops() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(512)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions = vec![
+            BasicAction(BaseAction::Train(0)),
+            BasicAction(BaseAction::Train(1)),
+            BasicAction(BaseAction::Sleep),
+        ];
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let mut rng = StdRng::seed_from_u64(8802);
+        let fs = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_probe(sink.clone());
+        let out = fs.search_with(&game, &actions, &mut rng, |_g, action, seed| {
+            // 共享噪声模拟 CRN：动作 0 显著领先动作 1 (+500) 与动作 2 (+2000)
+            let noise = ((seed % 1000) as f64) - 500.0;
+            let bonus = match action.0 {
+                BaseAction::Train(0) => 85_000.0,
+                BaseAction::Train(1) => 84_500.0,
+                _ => 83_000.0,
+            };
+            Ok(bonus + noise)
+        })?;
+
+        assert_eq!(out.best_action_idx, 0, "头名必须为动作 0");
+        for (i, result) in out.action_results.iter().enumerate() {
+            assert_eq!(result.count(), RACE_INIT_N as u32, "候选 {i} 应在首轮 64 局即早停");
+        }
+        let probes = sink.lock().expect("探针锁");
+        assert_eq!(probes[0].planned, vec![RACE_INIT_N; actions.len()]);
+        assert_eq!(probes[0].sh_rounds, vec![vec![0]], "首轮淘汰后只剩头名");
+        Ok(())
+    }
+
+    /// 层1：无显著落后时预算按 64→128→256→512 走满
+    #[test]
+    fn race_budget_doubles_to_target() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(512)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions: Vec<BasicAction> = (0..4).map(|i| BasicAction(BaseAction::Train(i))).collect();
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let mut rng = StdRng::seed_from_u64(11);
+        let fs = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_probe(sink.clone());
+        let out = fs.search_with(&game, &actions, &mut rng, |_g, action, seed| {
+            let idx = match action.0 {
+                BaseAction::Train(i) => i as usize,
+                _ => 0,
+            };
+            Ok(synth_score(idx, seed))
+        })?;
+
+        let probes = sink.lock().expect("探针锁");
+        assert_eq!(probes[0].planned, vec![512; actions.len()], "预算应走满 512");
+        assert_eq!(probes[0].succeeded, vec![512; actions.len()]);
+        assert_eq!(probes[0].failed, vec![0; actions.len()]);
+        assert!(out.best_action_idx < actions.len());
+        Ok(())
+    }
+
+    /// 层1：单候选只跑首轮批次（与剧本一致，不做特殊满额）
+    #[test]
+    fn race_single_candidate_stops_at_first_batch() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(512)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions = vec![BasicAction(BaseAction::Train(0))];
+        let mut rng = StdRng::seed_from_u64(3);
+        let fs = FlatSearch::<BasicGame>::new(cfg).with_parallel(false);
+        let out = fs.search_with(&game, &actions, &mut rng, |_g, _a, seed| Ok(synth_score(0, seed)))?;
+        assert_eq!(out.best_action_idx, 0);
+        assert_eq!(out.action_results[0].count(), RACE_INIT_N as u32);
+        Ok(())
+    }
+
+    /// 层1：同种子逐位可复现，并行与串行结果一致
+    #[test]
+    fn race_reproducible_and_parallel_matches_serial() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(256)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions: Vec<BasicAction> = (0..4).map(|i| BasicAction(BaseAction::Train(i))).collect();
+        let run = |parallel: bool, seed: u64| -> Result<SearchOutput<BasicAction>> {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let fs = FlatSearch::<BasicGame>::new(cfg.clone()).with_parallel(parallel);
+            fs.search_with(&game, &actions, &mut rng, |_g, action, s| {
+                let idx = match action.0 {
+                    BaseAction::Train(i) => i as usize,
+                    _ => 0,
+                };
+                Ok(synth_score(idx, s))
+            })
+        };
+        let a = run(false, 7)?;
+        let b = run(false, 7)?;
+        let c = run(true, 7)?;
+        assert_eq!(a.best_action_idx, b.best_action_idx);
+        assert_eq!(a.best_action_idx, c.best_action_idx, "并行与串行必须逐位一致");
+        for (x, y) in a.action_results.iter().zip(b.action_results.iter()) {
+            assert_eq!(x.count(), y.count());
+            assert_eq!(x.mean(), y.mean());
+        }
+        Ok(())
+    }
+
+    /// 层1：与剧本 `run_race_search` 同参数导出向量逐位一致（早停场景）
+    #[test]
+    fn race_matches_scenario_vector() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default()
+            .with_search_n(512)
+            .with_scheme(SearchScheme::Race);
+        let game = testutil::basic_game()?;
+        let actions = vec![
+            BasicAction(BaseAction::Train(0)),
+            BasicAction(BaseAction::Train(1)),
+            BasicAction(BaseAction::Sleep),
+        ];
+        let mut rng = StdRng::seed_from_u64(8802);
+        let fs = FlatSearch::<BasicGame>::new(cfg).with_parallel(false);
+        let out = fs.search_with(&game, &actions, &mut rng, |_g, action, seed| {
+            let noise = ((seed % 1000) as f64) - 500.0;
+            let bonus = match action.0 {
+                BaseAction::Train(0) => 85_000.0,
+                BaseAction::Train(1) => 84_500.0,
+                _ => 83_000.0,
+            };
+            Ok(bonus + noise)
+        })?;
+        // 剧本侧 `run_race_search` 同参数（rng 8802）导出的向量
+        assert_eq!(out.best_action_idx, 0);
+        let counts: Vec<u32> = out.action_results.iter().map(|r| r.count()).collect();
+        assert_eq!(counts, vec![64, 64, 64]);
+        let means: Vec<f64> = out.action_results.iter().map(|r| r.mean()).collect();
+        assert_eq!(means, vec![85_025.531_25, 84_525.531_25, 83_025.531_25]);
+        Ok(())
+    }
     /// 层1：UCB 按组分配（跨过 search_n 即停），且分配结果可复现
     ///
     /// 组大小 4、预算 10 → 首轮每候选 4 次，之后按 UCB 追加，直到某候选达到 12。

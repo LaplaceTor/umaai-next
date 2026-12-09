@@ -111,6 +111,7 @@ impl Input {
         self.search.as_ref().map_or(0, |search| match search.scheme {
             SearchScheme::Ucb => search.search_n,
             SearchScheme::Sh { target_n, .. } => target_n,
+            SearchScheme::Race => search.search_n,
         })
     }
 

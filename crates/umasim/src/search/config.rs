@@ -21,6 +21,8 @@ pub enum SearchScheme {
         /// 决赛两名候选配对翻转门限（仅均值护栏开启时生效；挑战者需超领先者 `final_z * paired_se`，默认 `1.5`）
         final_z: f64,
     },
+    /// 自适应 CRN 配对 Racing（倍增批次 + 统计显著性淘汰）
+    Race,
 }
 
 impl SearchScheme {
