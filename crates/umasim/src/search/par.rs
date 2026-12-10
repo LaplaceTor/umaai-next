@@ -14,32 +14,6 @@ pub fn supported() -> bool {
     cfg!(feature = "parallel")
 }
 
-/// 映射切片元素并**保序**收集结果
-///
-/// 顺序是契约：逐项累加的浮点求和顺序一变，所有历史基准失效。
-#[cfg(feature = "parallel")]
-pub(super) fn try_map_slice<T, R, F>(items: &[T], f: F) -> Result<Vec<R>>
-where
-    T: Sync,
-    R: Send,
-    F: Fn(&T) -> Result<R> + Send + Sync,
-{
-    use rayon::prelude::*;
-
-    items.par_iter().map(f).collect()
-}
-
-/// 映射切片元素并**保序**收集结果（串行降级：特性 `parallel` 关闭）
-#[cfg(not(feature = "parallel"))]
-pub(super) fn try_map_slice<T, R, F>(items: &[T], f: F) -> Result<Vec<R>>
-where
-    T: Sync,
-    R: Send,
-    F: Fn(&T) -> Result<R> + Send + Sync,
-{
-    items.iter().map(f).collect()
-}
-
 /// 映射下标 `0..n` 并**保序**收集结果
 #[cfg(feature = "parallel")]
 pub(super) fn map_range<R, F>(n: usize, f: F) -> Vec<R>
@@ -58,6 +32,28 @@ pub(super) fn map_range<R, F>(n: usize, f: F) -> Vec<R>
 where
     R: Send,
     F: Fn(usize) -> R + Send + Sync,
+{
+    (0..n).map(f).collect()
+}
+
+/// 映射下标 `0..n` 并**保序**收集 `Result`（特性 `parallel` 开启）
+#[cfg(feature = "parallel")]
+pub(super) fn try_map_range<R, F>(n: usize, f: F) -> Result<Vec<R>>
+where
+    R: Send,
+    F: Fn(usize) -> Result<R> + Send + Sync,
+{
+    use rayon::prelude::*;
+
+    (0..n).into_par_iter().map(f).collect()
+}
+
+/// 映射下标 `0..n` 并**保序**收集 `Result`（串行降级）
+#[cfg(not(feature = "parallel"))]
+pub(super) fn try_map_range<R, F>(n: usize, f: F) -> Result<Vec<R>>
+where
+    R: Send,
+    F: Fn(usize) -> Result<R> + Send + Sync,
 {
     (0..n).map(f).collect()
 }

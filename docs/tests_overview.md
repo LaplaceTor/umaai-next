@@ -31,6 +31,10 @@ cargo check -p umaai --no-default-features                                 # 关
 cargo test -p umasim -p umaai --release --offline --no-default-features    # 关 parallel（无 rayon，串行降级）
 cargo test -p umaai-update --release --offline --no-default-features       # 关 http（无 ureq，全走 TestTransport）
 
+# 审计对照臂（UCB / SH）：默认不编入，编入后单独跑；默认构建的「未编入即报错」用例另跑
+cargo test -p umasim --release --offline --features audit-arms
+cargo test -p umasim --release --offline --lib                            # 默认构建（含 audit_arms_missing_is_loud）
+
 # 独立剧本仓模板守门（不进主 workspace）
 cargo fmt --manifest-path templates/umaai-scenario/Cargo.toml --all --check
 cargo clippy --manifest-path templates/umaai-scenario/Cargo.toml --workspace --all-targets --offline -- -D warnings

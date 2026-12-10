@@ -19,7 +19,7 @@
 //! 它是**复盘材料**，不进决策链路、不影响任何一道闸；字段随批次演进，端点私有键用
 //! `#[serde(flatten)]` 原样收进 [`FinalAction::fields`]，引擎不解释。
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use umaai_core::{Array5, Data};
 use umasim::game::Uma;
@@ -130,6 +130,23 @@ impl FinalScoreFrame {
     }
 }
 
+/// 解析终局帧并校验剧本 id
+///
+/// 帧内 `scenario_id` 必须等于 `expected_scenario_id`：终局帧与回合帧同目录，
+/// 目录里可能躺着别的剧本的终局帧。不匹配时错误信息带**帧内实际 id 与期望 id**，
+/// 便于直接核对 `master` 数据。三道闸的另两道（`is_usable` 与局号匹配）
+/// 由调用方按顺序自行执行。
+pub fn parse_final_score(frame: &str, expected_scenario_id: u32) -> Result<FinalScoreFrame> {
+    let parsed = FinalScoreFrame::parse(frame).context("终局帧解析失败")?;
+    if parsed.scenario_id != expected_scenario_id {
+        bail!(
+            "不是本剧本的终局帧：scenarioId={}（期望 {expected_scenario_id}）",
+            parsed.scenario_id
+        );
+    }
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +169,21 @@ mod tests {
             action_schema_version: None,
             actions: None,
         }
+    }
+
+    /// 剧本门禁：只接受期望的 scenarioId，其余带实际 id 报错
+    #[test]
+    fn test_scenario_gate() {
+        let ok = r#"{"scenarioId":15,"single_mode_chara_id":6310,"turn":77,
+            "fiveStatus":[100,0,0,0,0],"fiveStatusLimit":[200,0,0,0,0],"skillPt":100}"#;
+        let parsed = parse_final_score(ok, 15).expect("期望剧本应可解析");
+        assert_eq!(parsed.epoch_key(), Some(6310));
+
+        let other = r#"{"scenarioId":14,"single_mode_chara_id":6310,"turn":77,
+            "fiveStatus":[100,0,0,0,0],"fiveStatusLimit":[200,0,0,0,0],"skillPt":100}"#;
+        let message = parse_final_score(other, 15).expect_err("别的剧本应拒绝").to_string();
+        assert!(message.contains("scenarioId=14"), "错误信息应带实际 id：{message}");
+        assert!(message.contains("15"), "错误信息应带期望 id：{message}");
     }
 
     /// 层1：契约必填字段缺失 → 解析失败

@@ -140,6 +140,30 @@ impl From<&CardValue> for CardTrainingEffect {
     }
 }
 
+/// 由卡组 id（`card_id * 10 + rank`，含 1 张友人）算 5 类训练卡构成
+///
+/// 返回的 5 槽依次为速 / 耐 / 力 / 根 / 智的训练卡张数；友人卡（类型 5）不计入。
+/// 训练卡不是恰好 5 张时报错（卡组构成是后续参数档与构筑搜索的前提）。
+pub fn deck_comp(deck: &[u32]) -> Result<[usize; 5]> {
+    let mut comp = [0usize; 5];
+    let mut training = 0usize;
+    for &idrank in deck {
+        let card = SupportCard::new(idrank)?;
+        match card.card_type {
+            0..=4 => {
+                comp[card.card_type as usize] += 1;
+                training += 1;
+            }
+            5 => {}
+            other => return Err(anyhow!("卡类型不合法：{other}（card {idrank}）")),
+        }
+    }
+    if training != 5 {
+        return Err(anyhow!("训练卡应恰好 5 张（实际 {training}）"));
+    }
+    Ok(comp)
+}
+
 /// 局中的支援卡信息，剧本通用
 #[derive(Debug, Clone, PartialEq)]
 pub struct SupportCard {
@@ -437,6 +461,20 @@ mod tests {
         assert_eq!(full.ganjing, threshold.ganjing + 60, "完整入口叠加闪彩词条");
         let other = card.calc_training_effect(&game, ((train + 1) % 5) as i32);
         assert_eq!(other.ganjing, threshold.ganjing, "非闪彩训练位不叠加");
+        Ok(())
+    }
+
+    /// 卡组构成：训练卡按 5 类计数，友人卡不计入；训练卡不足 5 张报错
+    #[test]
+    fn test_deck_comp() -> Result<()> {
+        Data::init(data_root()?)?;
+        assert_eq!(
+            deck_comp(&crate::testutil::DECK)?,
+            [2, 0, 1, 1, 1],
+            "夹具卡组构成（速2 / 力1 / 根1 / 智1，友人卡不计）"
+        );
+        // 少一张训练卡（只剩 4 张）应报错，而不是按 4 张静默通过
+        assert!(deck_comp(&[302424, 302464, 302484, 302564, 302574]).is_err());
         Ok(())
     }
 }

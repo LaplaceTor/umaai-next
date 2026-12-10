@@ -109,8 +109,9 @@ impl Default for SearchConfig {
             record_ordered_rollouts: false,
             pt_favor_rate: 2.0,
             // 代码构造默认仍走 UCB：`Default` 只服务测试 / 探针，
-            // 生产配置的缺省由 serde 的 `SearchScheme::default()`（Race）决定
-            scheme: SearchScheme::Ucb,
+            // 与 serde 缺省一致（`SearchScheme::default()` = Race）；UCB / SH 是
+            // 审计对照臂（feature `audit-arms`），生产构建选中会直接报错
+            scheme: SearchScheme::Race,
         }
     }
 }
@@ -192,7 +193,7 @@ mod tests {
         assert_eq!(c.expected_search_stdev, 2200.0);
         assert_eq!(c.pt_favor_rate, 2.0);
         assert!(!c.record_ordered_rollouts);
-        assert_eq!(c.scheme, SearchScheme::Ucb, "代码构造默认仍走 UCB（测试/探针口径）");
+        assert_eq!(c.scheme, SearchScheme::Race, "代码构造默认与 serde 缺省一致（Race）");
         assert_eq!(SearchScheme::default(), SearchScheme::Race, "配置缺省走 Racing");
     }
 

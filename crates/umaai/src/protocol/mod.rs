@@ -15,14 +15,18 @@
 pub mod base;
 pub mod channel;
 pub mod final_score;
+pub mod output;
 pub mod story;
 
 pub use base::{
     BaseParams, BasePersonStatus, BaseStatus, EventOwner, EventRef, FrameNote, FrameOutcome, decode_event_id,
     parse_base_status,
 };
+pub use channel::{ChannelNote, FrameKind, RawFrame, ReplaySource, plugin_dir};
 #[cfg(feature = "file-channel")]
-pub use channel::FileChannel;
-pub use channel::{ChannelNote, FrameKind, RawFrame, plugin_dir};
-pub use final_score::FinalScoreFrame;
+pub use channel::{FileChannel, FrameSource, resolve_live_root};
+pub use final_score::{FinalScoreFrame, parse_final_score};
+pub use output::{
+    DecisionEnvelope, connected_payload, decision_missing_payload, error_payload, final_payload, skipped_payload,
+};
 pub use story::{StoryChoice, StoryEffectValue, StoryStatus};

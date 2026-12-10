@@ -1,6 +1,6 @@
 # ADR-0005: FlatSearch 与无叶估基策
 
-- **状态**：已采纳
+- **状态**：已采纳（2026-12-10 由 [ADR-0007](0007-已采纳-算法所有权下沉与对照臂保留.md) 补充：UCB / SH 降级为 `audit-arms` 对照臂，默认分配为 `Race`）
 - **日期**：2026-10-17
 - **关联**：`crates/umasim/src/search/`、`crates/umasim/src/game/traits.rs`
 

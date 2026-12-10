@@ -40,6 +40,14 @@ jobs:
             echo "rayon 仍在引擎链依赖图中：检查内部依赖的 default-features 与特性透传" >&2
             exit 1
           fi
+      # 审计对照臂（UCB / SH）：默认构建不编入，单独一档防止长期不编入而腐烂
+      - name: clippy (audit-arms)
+        run: cargo clippy -p umasim --all-targets --features audit-arms -- -D warnings
+      - name: test (audit-arms)
+        run: cargo test -p umasim --release --features audit-arms
+      # 默认构建只剩 Race / 均匀分配：选中未编入的对照臂必须明确报错（`audit_arms_missing_is_loud`）
+      - name: test (default engine, no audit arms)
+        run: cargo test -p umasim --release --lib
       # 空剧本仓模板是独立 workspace（不在 workspace 内）：验收条款「不改引擎一行即可编过」在这一档守
       - name: scenario template (standalone workspace)
         run: |

@@ -20,6 +20,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 |---|---|---|---|
 | `umaai-core` | `diag` | 无（编译期裁剪） | `diag!` 诊断宏编译为空操作 |
 | `umasim` | `parallel` | `rayon` | 批量 rollout 退化为串行执行 |
+| `umasim` | `audit-arms`（**默认关**） | 无（编译期裁剪） | 未编入时选中 UCB / SH 分配即报错，不静默退回；生产只剩 `Race` 与均匀分配 |
 | `umaai` | `file-channel` / `parallel` | `notify`（`parallel` 透传自 `umasim`） | 关 `file-channel` 无文件监听（仅接受宿主自喂帧）；关 `parallel` 退化为串行 |
 | `umaai-cli` | `color` | `colored` | 终端呈现退化为纯文本 |
 | `umaai-update` | `http` | `ureq`（`rustls`） | 关闭后由宿主自备 `Transport` 实现 |
@@ -28,7 +29,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 
 - **`crates/umaai-core`**：`rng.rs`（无状态流 + 三流原语）、`array.rs`、`crn.rs`、`stats.rs`、`score.rs`、`luck.rs`（零漂移运气与 P90 重开追踪）、`flags.rs`、`race_mask.rs`、`race_grades.rs`（比赛等级表按适性合并）、`diag.rs`、`error.rs`、`testing.rs`、`data/`（`DataSource` 抽象：`DirSource` / `MemorySource` + `manifest` 校验）、`gamedata/`（静态表纯 schema/DTO）。
 - **`crates/umasim`**：`game/`（`Game` / `Person` / `ActionEnum` / `TrainingValueSource` / `Trainer` 契约、`StageId`、`Uma`、`SupportCard`、`InheritInfo`）与 `game/base/`（`BaseGame`、`BasePerson`、`BaseAction`、`BasicGame`、`BasicStage`）；`search/`（`FlatSearch`、`FlatSearchGame`、`SearchConfig`、`ActionResult`、`SearchOutput`、`TerminalRecord`）；`trainer/`（参考训练员）。
-- **`crates/umaai`**：`config/`（`Config` 与 `OverlayConfig` 覆盖层）、`runner.rs`、`frontend.rs`、`decision.rs`、`protocol/`（通用段 / 事件段 / 终局帧 / `channel` 帧通道）。
+- **`crates/umaai`**：`config/`（`Config` 与 `OverlayConfig` 覆盖层）、`runner.rs`、`frontend.rs`、`decision.rs`、`protocol/`（通用段 / 事件段 / 终局帧 / `channel` 帧通道与 `FrameSource`、`ReplaySource` 帧来源）。
 - **`crates/umaai-cli`**：`frontend.rs`（`PrintFrontend`）、`logging.rs`（`StderrLogger`）、`setup.rs`（基础局装配）、`render/`（`term` / `style` / `explain` / `panel` / `table`）；无 bin。
 - **`crates/umaai-tests`**：`lib.rs`（`Checker` 与 `testing` 夹具）、`baseline.rs`（基线模型 / 跑法 / 比对 / 读写）、`baselines/*.json`（L4 基线）、`tests/`（端到端与基线回归）。
 - **`crates/umaai-update`**：`channel.rs`、`manifest.rs`、`transport.rs`、`updater.rs`、`hash.rs`、`error.rs`、`testing.rs`（`TestTransport`）。

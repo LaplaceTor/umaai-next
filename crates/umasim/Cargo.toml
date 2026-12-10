@@ -8,6 +8,9 @@ edition.workspace = true
 # （无线程平台的下游，如 wasm，用 `default-features = false` 取串行形态）
 default = ["parallel"]
 parallel = ["dep:rayon"]
+# 审计对照臂（UCB / SH 分配）：默认不编入，生产路径只有 Race 与均匀分配；
+# 选中未编入的方案会直接报错，不静默退回。（对照臂，非生产默认）
+audit-arms = []
 
 [dependencies]
 umaai-core.workspace = true

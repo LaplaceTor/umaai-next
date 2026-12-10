@@ -17,10 +17,10 @@ pub mod runner;
 pub use config::Config;
 pub use decision::{Candidate, DecisionRecord, DecisionSource};
 pub use frontend::{ErrorEvent, ErrorKind, Frontend, GameStart, RunStart, StageCtx, UmaStatus};
-#[cfg(feature = "file-channel")]
-pub use protocol::FileChannel;
 pub use protocol::{
     BaseParams, BasePersonStatus, BaseStatus, ChannelNote, FinalScoreFrame, FrameKind, FrameNote, FrameOutcome,
-    RawFrame, StoryStatus, parse_base_status, plugin_dir,
+    RawFrame, ReplaySource, StoryStatus, parse_base_status, parse_final_score, plugin_dir,
 };
+#[cfg(feature = "file-channel")]
+pub use protocol::{FileChannel, FrameSource, resolve_live_root};
 pub use runner::{Runner, Summary};

@@ -11,7 +11,8 @@ file-channel = ["umaai/file-channel"]
 
 [dependencies]
 umaai-core.workspace = true
-umasim.workspace = true
+# 基线 case 覆盖 ucb / sh / uniform 三种对照臂，测试构建必须编入 audit-arms
+umasim = { workspace = true, features = ["audit-arms"] }
 umaai.workspace = true
 umaai-cli.workspace = true
 anyhow.workspace = true

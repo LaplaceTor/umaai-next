@@ -15,7 +15,7 @@ use umaai_tests::Checker;
 use umasim::game::base::basic::{BasicAction, BasicGame};
 use umasim::game::base::stage::BasicStage;
 use umasim::game::{Game, InheritInfo, Trainer};
-use umasim::search::{FlatSearch, NoTerminal, SearchConfig, SearchProbe};
+use umasim::search::{FlatSearch, NoTerminal, SearchConfig, SearchProbe, SearchScheme};
 
 /// 比赛等级表夹具（与单元测试夹具同参数）
 const RACE_GRADES: [i32; 72] = [
@@ -101,7 +101,10 @@ struct Run {
 fn run(seed: u64) -> Result<Run> {
     let (game, actions) = decision_root()?;
     let sink = Arc::new(Mutex::new(Vec::new()));
-    let cfg = SearchConfig::default().with_ucb(false).with_search_n(SEARCH_N);
+    let cfg = SearchConfig::default()
+        .with_scheme(SearchScheme::Ucb)
+        .with_ucb(false)
+        .with_search_n(SEARCH_N);
     let mut rng = StdRng::seed_from_u64(seed);
     let fs = FlatSearch::<BasicGame>::new(cfg).with_probe(sink.clone());
     let out = fs.search(&game, &actions, &mut rng, |_| NoTerminal)?;

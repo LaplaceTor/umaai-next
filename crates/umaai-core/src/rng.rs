@@ -104,6 +104,16 @@ impl StreamTag {
     }
 }
 
+/// 在线决策流派生：`derive_seed(master, [turn, Probe 标签, 决策面, 面内标识])`
+///
+/// `surface` / `detail` 是决策面判别分量（由剧本定义，例如训练 = 1、事件 = 2 加上事件 id）。
+/// 同帧同局面必然得到同一条流；不同决策面各用各的流，一面的抽样不位移另一面；
+/// 同回合同一面仍取同一条流（局面不同则结果不同，反事实对照仍共享随机骨架）。
+#[must_use]
+pub fn decision_seed(master: u64, turn: u64, surface: u64, detail: u64) -> u64 {
+    derive_seed(master, &[turn, StreamTag::Probe.tag(), surface, detail])
+}
+
 /// 无状态随机流
 ///
 /// 第 N 次随机 = `splitmix64(master + N·GAMMA)`，counter 从 0 起每次自增；
@@ -397,6 +407,23 @@ mod tests {
         fixed.reset(7);
         assert_eq!(fixed.counter(), 0);
         assert_eq!(fixed.next_u64(), SplitmixRng::new(7).next_u64());
+    }
+
+    /// 层1：决策流派生固定形状，且不同决策面互相独立
+    #[test]
+    fn test_decision_seed() {
+        let master = 0x1234_5678_9ABC_DEF0;
+        assert_eq!(
+            decision_seed(master, 32, 1, 0),
+            derive_seed(master, &[32, PROBE_TAG, 1, 0]),
+            "形状固定为 [turn, Probe, surface, detail]"
+        );
+        // 同参数可复现
+        assert_eq!(decision_seed(master, 32, 1, 0), decision_seed(master, 32, 1, 0));
+        // 换面 / 换面内标识 / 换回合都应得到不同种子
+        assert_ne!(decision_seed(master, 32, 1, 0), decision_seed(master, 32, 2, 0));
+        assert_ne!(decision_seed(master, 32, 2, 7), decision_seed(master, 32, 2, 8));
+        assert_ne!(decision_seed(master, 32, 1, 0), decision_seed(master, 33, 1, 0));
     }
 
     /// 层1：事件流可正常消费，reset 与同 master 新建一致

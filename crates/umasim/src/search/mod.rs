@@ -18,7 +18,7 @@ pub mod turn_trace;
 pub use par::supported as parallel_supported;
 
 pub use config::{SearchConfig, SearchScheme};
-pub use flat_search::{FlatSearch, SearchProbe, ShRanking, ShRoundView};
+pub use flat_search::{FlatSearch, SearchProbe, ShRanking, ShRoundView, race_paired_diff, race_z_threshold};
 pub use objective::{Objective, RiskConfig, RiskContext, RiskGate, RiskPick};
 pub use result::{ActionResult, OrderedRollouts, ScoreEntry, SearchOutput};
 pub use searchable::FlatSearchGame;

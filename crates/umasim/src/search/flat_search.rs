@@ -126,6 +126,7 @@ pub struct ShRanking {
 
 /// SH 运行参数（从 [`SearchScheme::Sh`] 解包，供内部调度使用）
 #[derive(Debug, Clone, Copy)]
+#[cfg(feature = "audit-arms")]
 struct ShParams {
     target_n: usize,
     eliminate_z: f64,
@@ -196,8 +197,10 @@ const RACE_INIT_N: usize = 64;
 /// Racing 触发统计显著性淘汰所需的最小有效配对数（与剧本 `RACE_MIN_PAIRED` 一致）
 const RACE_MIN_PAIRED: usize = 32;
 
-/// Racing 的 Z 阈值：随累计样本量递增收紧（与剧本 `race_z_threshold` 一致）
-fn race_z_threshold(n_planned: usize) -> f64 {
+/// Racing 的 Z 阈值：随累计样本量递增收紧
+///
+/// 触发淘汰所需的最小配对数见 `RACE_MIN_PAIRED`；本函数只定显著性倍数。
+pub fn race_z_threshold(n_planned: usize) -> f64 {
     if n_planned < 128 {
         3.5
     } else if n_planned < 256 {
@@ -209,8 +212,11 @@ fn race_z_threshold(n_planned: usize) -> f64 {
     }
 }
 
-/// 在共同有效且有限的 CRN 槽位上计算 `a - b` 的配对差分统计 `(有效配对数, 差分均值, 配对标准误)`
-fn race_paired_diff(a: &[Option<f64>], b: &[Option<f64>]) -> (usize, f64, f64) {
+/// 在共同有效且有限的 CRN 槽位上计算 `a - b` 的配对差分统计
+///
+/// 返回 `(有效配对数, 差分均值, 配对标准误)`：只统计两侧都是 `Some` 且有限的槽位
+/// （CRN 失败样本不成对，不能按 0 参与）；两遍法算方差，保持小差分下的数值精度。
+pub fn race_paired_diff(a: &[Option<f64>], b: &[Option<f64>]) -> (usize, f64, f64) {
     let mut count = 0usize;
     let mut sum = 0.0;
     for (va, vb) in a.iter().zip(b.iter()) {
@@ -243,6 +249,7 @@ fn race_paired_diff(a: &[Option<f64>], b: &[Option<f64>]) -> (usize, f64, f64) {
     (count, mean, se)
 }
 /// 计算 `ceil(log2(n))`（`n <= 1` 时返回 `0`）
+#[cfg(feature = "audit-arms")]
 fn ceil_log2(n: usize) -> usize {
     if n <= 1 {
         return 0;
@@ -251,6 +258,7 @@ fn ceil_log2(n: usize) -> usize {
 }
 
 /// 单个候选均值的标准误（样本数 `<= 1` 时返回 `0.0`）
+#[cfg(feature = "audit-arms")]
 fn action_se(result: &ActionResult) -> f64 {
     let n = result.count();
     if n <= 1 {
@@ -259,43 +267,8 @@ fn action_se(result: &ActionResult) -> f64 {
     result.stdev() / (n as f64).sqrt()
 }
 
-/// 在共同有效且有限的 CRN 槽位上计算 `a - b` 的配对差分均值与标准误
-///
-/// 返回 `(配对样本数, 差分均值, 配对标准误)`；使用两遍法计算方差以保持小差分下的数值精度。
-fn paired_diff_stats(a: &[Option<f64>], b: &[Option<f64>]) -> (usize, f64, f64) {
-    let mut count = 0usize;
-    let mut sum = 0.0;
-    for (va, vb) in a.iter().zip(b.iter()) {
-        if let (Some(x), Some(y)) = (*va, *vb)
-            && x.is_finite()
-            && y.is_finite()
-        {
-            sum += x - y;
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return (0, 0.0, 0.0);
-    }
-    let mean = sum / count as f64;
-    if count == 1 {
-        return (1, mean, 0.0);
-    }
-    let mut ss = 0.0;
-    for (va, vb) in a.iter().zip(b.iter()) {
-        if let (Some(x), Some(y)) = (*va, *vb)
-            && x.is_finite()
-            && y.is_finite()
-        {
-            let diff = (x - y) - mean;
-            ss += diff * diff;
-        }
-    }
-    let se = (ss / ((count - 1) as f64 * count as f64)).max(0.0).sqrt();
-    (count, mean, se)
-}
-
 /// 校验自定义排名器返回的 `ordered_alive` 是否为当前 `alive` 的精确排列
+#[cfg(feature = "audit-arms")]
 fn validate_sh_permutation(alive: &[usize], ordered: &[usize], num_actions: usize) -> Result<()> {
     ensure!(
         ordered.len() == alive.len(),
@@ -320,6 +293,7 @@ fn validate_sh_permutation(alive: &[usize], ordered: &[usize], num_actions: usiz
 }
 
 /// SH 默认均值排序（按 `weighted_mean` 降序，平局保持上一轮顺序）
+#[cfg(feature = "audit-arms")]
 fn default_sh_ranking(alive: &[usize], action_results: &[ActionResult], radical_factor: f64) -> ShRanking {
     let mut ordered_alive = alive.to_vec();
     ordered_alive.sort_by(|&a, &b| {
@@ -337,6 +311,7 @@ fn default_sh_ranking(alive: &[usize], action_results: &[ActionResult], radical_
 ///
 /// 每个候选各自持有一组样本，合并口径用「组内平方和之和 / (总样本数 − 组数)」。
 /// 组数不足或样本退化时回落到 `1.0`：探索项不能取 0，否则 UCB 退化成贪心。
+#[cfg(feature = "audit-arms")]
 fn pooled_stdev<D>(collected: &[CandidateAccum<D>]) -> f64 {
     let mut ss = 0.0;
     let mut n = 0u64;
@@ -532,7 +507,7 @@ where
         )
     }
 
-    /// 带终局多维记录的搜索内核
+    /// 带终局多维记录的搜索入口（候选为动作列表）
     ///
     /// 与 [`Self::search_with`] 共用同一份实现（只差闭包多返回一个终局记录）：
     /// 候选分配、CRN 种子、失败处理与排序口径不会分叉。终局记录不参与中选判定。
@@ -556,7 +531,50 @@ where
         )
     }
 
-    /// 带终局多维记录与可选 SH 自定义排名器的搜索内核
+    /// 索引候选搜索入口（候选不是 [`G::Action`] 时用）
+    ///
+    /// 候选只以 `0..num_candidates` 的下标参与分配与排序，`rollout` 收到下标后自行解释
+    /// （事件选项、计划项等）。返回的 `actions` 字段即下标列表，与各结果逐项对齐。
+    pub fn search_indices<F>(
+        &self,
+        game: &G,
+        num_candidates: usize,
+        rng: &mut StdRng,
+        rollout: F,
+    ) -> Result<SearchOutput<usize>>
+    where
+        F: Fn(&G, usize, u64) -> Result<f64> + Sync,
+    {
+        self.search_indices_with_terminal(game, num_candidates, rng, |g, idx, seed| {
+            Ok(RolloutOutcome {
+                score: rollout(g, idx, seed)?,
+                terminal: NoTerminal,
+            })
+        })
+    }
+
+    /// 索引候选搜索入口（带终局多维记录）
+    pub fn search_indices_with_terminal<F, T>(
+        &self,
+        game: &G,
+        num_candidates: usize,
+        rng: &mut StdRng,
+        rollout: F,
+    ) -> Result<SearchOutput<usize, T::Stats>>
+    where
+        T: TerminalRecord,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
+    {
+        self.search_indices_with_terminal_and_ranker(
+            game,
+            num_candidates,
+            rng,
+            rollout,
+            None::<fn(&ShRoundView<'_, T::Stats>) -> Result<ShRanking>>,
+        )
+    }
+
+    /// 带终局多维记录与可选 SH 自定义排名器的搜索入口（候选为动作列表）
     ///
     /// 当 `scheme` 为 [`SearchScheme::Ucb`] 时忽略 `ranker`，走既有 UCB / 均匀分配路径（逐位不变）；
     /// 当 `scheme` 为 [`SearchScheme::Sh`] 时，每轮结束后在主线程调用 `ranker` 对存活集排序。
@@ -573,7 +591,38 @@ where
         F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
         R: FnMut(&ShRoundView<'_, T::Stats>) -> Result<ShRanking>,
     {
-        if actions.is_empty() {
+        let core = self.search_indices_with_terminal_and_ranker(
+            game,
+            actions.len(),
+            rng,
+            |g, idx, seed| rollout(g, &actions[idx], seed),
+            ranker,
+        )?;
+        Ok(SearchOutput {
+            actions: actions.to_vec(),
+            action_results: core.action_results,
+            terminal_results: core.terminal_results,
+            best_action_idx: core.best_action_idx,
+            radical_factor: core.radical_factor,
+            ordered_rollouts: core.ordered_rollouts,
+        })
+    }
+
+    /// 索引候选的搜索内核（分配、CRN、失败处理与排序的唯一实现）
+    pub fn search_indices_with_terminal_and_ranker<F, T, R>(
+        &self,
+        game: &G,
+        num_candidates: usize,
+        rng: &mut StdRng,
+        rollout: F,
+        ranker: Option<R>,
+    ) -> Result<SearchOutput<usize, T::Stats>>
+    where
+        T: TerminalRecord,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
+        R: FnMut(&ShRoundView<'_, T::Stats>) -> Result<ShRanking>,
+    {
+        if num_candidates == 0 {
             bail!("没有可用动作");
         }
         ensure!(
@@ -590,7 +639,7 @@ where
         debug!(
             "[回合 {}] 开始搜索: {} 个动作, search_n={}, max_depth={}, radical_factor={:.1}, scheme={:?}, ucb={}, 根种子={:#018x}",
             game.turn(),
-            actions.len(),
+            num_candidates,
             self.config.search_n,
             self.config.max_depth,
             radical_factor,
@@ -608,9 +657,18 @@ where
         let (out, probe_counts, sh_rounds) = match self.config.scheme {
             SearchScheme::Ucb => {
                 let collected = if self.config.use_ucb {
-                    self.search_ucb(game, actions, radical_factor, &seeds, &rollout)?
+                    #[cfg(feature = "audit-arms")]
+                    {
+                        self.search_ucb(game, num_candidates, radical_factor, &seeds, &rollout)?
+                    }
+                    #[cfg(not(feature = "audit-arms"))]
+                    {
+                        bail!(
+                            "分配方案 ucb 未编入本构建（需 --features audit-arms）；生产请用 Race，或 use_ucb = false 的均匀分配"
+                        );
+                    }
                 } else {
-                    self.search_uniform(game, actions, &seeds, &rollout)?
+                    self.search_uniform(game, num_candidates, &seeds, &rollout)?
                 };
 
                 // 某候选一次都没跑成功时统计全空，继续用下去等于拿垃圾数据排序
@@ -640,8 +698,12 @@ where
                     }
                 }
 
-                let mut out =
-                    SearchOutput::with_terminals(actions.to_vec(), action_results, terminal_results, radical_factor);
+                let mut out = SearchOutput::with_terminals(
+                    (0..num_candidates).collect(),
+                    action_results,
+                    terminal_results,
+                    radical_factor,
+                );
                 if let Some(per_candidate) = per_candidate {
                     out.ordered_rollouts = Some(OrderedRollouts {
                         root_seed: seeds.root(),
@@ -651,37 +713,47 @@ where
                 (out, probe_counts, Vec::new())
             }
             SearchScheme::Sh { target_n, eliminate_z, final_z } => {
-                let params = ShParams { target_n, eliminate_z, final_z };
-                let outcome = self.search_sh(game, actions, radical_factor, &seeds, &rollout, params, ranker)?;
-                let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
-                    planned: outcome.planned,
-                    succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
-                    failed: outcome.failed,
-                });
-                let mut out = SearchOutput::with_terminals_and_best(
-                    actions.to_vec(),
-                    outcome.action_results,
-                    outcome.terminal_results,
-                    radical_factor,
-                    outcome.best_action_idx,
-                )?;
-                if record {
-                    out.ordered_rollouts = Some(OrderedRollouts {
-                        root_seed: seeds.root(),
-                        per_candidate: outcome.ordered_scores,
-                    });
+                #[cfg(not(feature = "audit-arms"))]
+                {
+                    let _ = (target_n, eliminate_z, final_z);
+                    let _ = ranker;
+                    bail!("分配方案 sh 未编入本构建（需 --features audit-arms）");
                 }
-                (out, probe_counts, outcome.sh_rounds)
+                #[cfg(feature = "audit-arms")]
+                {
+                    let params = ShParams { target_n, eliminate_z, final_z };
+                    let outcome =
+                        self.search_sh(game, num_candidates, radical_factor, &seeds, &rollout, params, ranker)?;
+                    let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
+                        planned: outcome.planned,
+                        succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
+                        failed: outcome.failed,
+                    });
+                    let mut out = SearchOutput::with_terminals_and_best(
+                        (0..num_candidates).collect(),
+                        outcome.action_results,
+                        outcome.terminal_results,
+                        radical_factor,
+                        outcome.best_action_idx,
+                    )?;
+                    if record {
+                        out.ordered_rollouts = Some(OrderedRollouts {
+                            root_seed: seeds.root(),
+                            per_candidate: outcome.ordered_scores,
+                        });
+                    }
+                    (out, probe_counts, outcome.sh_rounds)
+                }
             }
             SearchScheme::Race => {
-                let outcome = self.search_race(game, actions, radical_factor, &seeds, &rollout)?;
+                let outcome = self.search_race(game, num_candidates, radical_factor, &seeds, &rollout)?;
                 let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
                     planned: outcome.planned,
                     succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
                     failed: outcome.failed,
                 });
                 let mut out = SearchOutput::with_terminals_and_best(
-                    actions.to_vec(),
+                    (0..num_candidates).collect(),
                     outcome.action_results,
                     outcome.terminal_results,
                     radical_factor,
@@ -701,7 +773,7 @@ where
             let probe = SearchProbe {
                 turn: game.turn() as usize,
                 stage_key,
-                candidates: actions.len(),
+                candidates: num_candidates,
                 planned: counts.planned,
                 succeeded: counts.succeeded,
                 failed: counts.failed,
@@ -788,26 +860,26 @@ where
     fn search_uniform<F, T>(
         &self,
         game: &G,
-        actions: &[G::Action],
+        num_candidates: usize,
         seeds: &RolloutSeeds,
         rollout: &F,
     ) -> Result<Vec<CandidateAccum<T::Stats>>>
     where
         T: TerminalRecord,
-        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
     {
         let n = self.config.search_n;
         let record = self.config.record_ordered_rollouts;
-        let run = |action: &G::Action| -> Result<CandidateAccum<T::Stats>> {
+        let run = |candidate: usize| -> Result<CandidateAccum<T::Stats>> {
             let mut acc = CandidateAccum::<T::Stats>::new(record);
-            self.simulate_many(game, action, n, seeds, 0, &mut acc, rollout, "")?;
+            self.simulate_many(game, candidate, n, seeds, 0, &mut acc, rollout, "")?;
             Ok(acc)
         };
 
         let collected: Vec<CandidateAccum<T::Stats>> = if self.parallel {
-            par::try_map_slice(actions, run)?
+            par::try_map_range(num_candidates, run)?
         } else {
-            actions.iter().map(run).collect::<Result<Vec<_>>>()?
+            (0..num_candidates).map(run).collect::<Result<Vec<_>>>()?
         };
 
         Self::warn_failures(&collected, "均匀分配");
@@ -818,19 +890,20 @@ where
     ///
     /// `search_value = value + cpuct × expected_stdev × sqrt(total_n) / n`。
     /// 分配决策是串行的（保确定性），每组模拟内部可并行。
+    #[cfg(feature = "audit-arms")]
     fn search_ucb<F, T>(
         &self,
         game: &G,
-        actions: &[G::Action],
+        num_candidates: usize,
         radical_factor: f64,
         seeds: &RolloutSeeds,
         rollout: &F,
     ) -> Result<Vec<CandidateAccum<T::Stats>>>
     where
         T: TerminalRecord,
-        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
     {
-        let num_actions = actions.len();
+        let num_actions = num_candidates;
         let record = self.config.record_ordered_rollouts;
         ensure!(
             self.config.search_group_size > 0,
@@ -843,15 +916,15 @@ where
         // 序号在不同候选上错位，破坏配对
         let mut planned = vec![group_size; num_actions];
 
-        let run_initial = |action: &G::Action| -> Result<CandidateAccum<T::Stats>> {
+        let run_initial = |candidate: usize| -> Result<CandidateAccum<T::Stats>> {
             let mut acc = CandidateAccum::<T::Stats>::new(record);
-            self.simulate_many(game, action, group_size, seeds, 0, &mut acc, rollout, "")?;
+            self.simulate_many(game, candidate, group_size, seeds, 0, &mut acc, rollout, "")?;
             Ok(acc)
         };
         let mut collected: Vec<CandidateAccum<T::Stats>> = if self.parallel {
-            par::try_map_slice(actions, run_initial)?
+            par::try_map_range(num_candidates, run_initial)?
         } else {
-            actions.iter().map(run_initial).collect::<Result<Vec<_>>>()?
+            (0..num_candidates).map(run_initial).collect::<Result<Vec<_>>>()?
         };
 
         let mut total_n = (group_size * num_actions) as f64;
@@ -863,13 +936,12 @@ where
                 break;
             }
             let best_action_idx = self.select_ucb_action(&collected, radical_factor, total_n);
-            let action = &actions[best_action_idx];
             // 该候选已计划 offset 次，本组取 seeds[offset..offset+group_size]：两个候选
             // 在 0..min(n_a, n_b) 上完全配对（不等样本数下 CRN 的标准做法）
             let offset = planned[best_action_idx];
             self.simulate_many(
                 game,
-                action,
+                best_action_idx,
                 group_size,
                 seeds,
                 offset,
@@ -886,6 +958,7 @@ where
     }
 
     /// 按 UCB 公式选下一个要搜索的候选（平局取最小下标，与历史行为一致）
+    #[cfg(feature = "audit-arms")]
     fn select_ucb_action<D>(&self, collected: &[CandidateAccum<D>], radical_factor: f64, total_n: f64) -> usize {
         let sqrt_total = total_n.sqrt();
         let cpuct = self.config.search_cpuct;
@@ -922,10 +995,11 @@ where
     /// 每轮所有存活候选共享同一段 `seeds[offset..offset+g]`，终局只在同 `n` 的存活候选间裁决，
     /// 彻底避免不等样本数终局比较带来的倒挂。
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "audit-arms")]
     fn search_sh<F, T, R>(
         &self,
         game: &G,
-        actions: &[G::Action],
+        num_candidates: usize,
         radical_factor: f64,
         seeds: &RolloutSeeds,
         rollout: &F,
@@ -934,7 +1008,7 @@ where
     ) -> Result<ShOutcome<T::Stats>>
     where
         T: TerminalRecord,
-        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
         R: FnMut(&ShRoundView<'_, T::Stats>) -> Result<ShRanking>,
     {
         ensure!(params.target_n > 0, "SH target_n 必须大于 0");
@@ -949,7 +1023,7 @@ where
             params.final_z
         );
 
-        let num_actions = actions.len();
+        let num_actions = num_candidates;
         let mut action_results: Vec<ActionResult> = (0..num_actions).map(|_| ActionResult::new()).collect();
         let mut terminal_results: Vec<T::Stats> = (0..num_actions).map(|_| T::Stats::default()).collect();
         let mut ordered_scores: Vec<Vec<Option<f64>>> = (0..num_actions).map(|_| Vec::new()).collect();
@@ -958,7 +1032,7 @@ where
 
         // 单候选：直接跑 target_n 次，不做淘汰
         if num_actions == 1 {
-            let outcomes = self.simulate_batch(game, &actions[0], params.target_n, seeds, 0, rollout);
+            let outcomes = self.simulate_batch(game, 0, params.target_n, seeds, 0, rollout);
             planned[0] += params.target_n;
             self.apply_sh_batch(
                 0,
@@ -1006,13 +1080,13 @@ where
         loop {
             let offset = n_planned;
             let batches: Vec<Vec<Result<RolloutOutcome<T>>>> = if self.parallel {
-                par::try_map_slice(&alive, |&idx| {
-                    Ok(self.simulate_batch(game, &actions[idx], group_size, seeds, offset, rollout))
+                par::try_map_range(alive.len(), |i| {
+                    Ok(self.simulate_batch(game, alive[i], group_size, seeds, offset, rollout))
                 })?
             } else {
                 alive
                     .iter()
-                    .map(|&idx| self.simulate_batch(game, &actions[idx], group_size, seeds, offset, rollout))
+                    .map(|&idx| self.simulate_batch(game, idx, group_size, seeds, offset, rollout))
                     .collect()
             };
             for (&idx, outcomes) in alive.iter().zip(batches) {
@@ -1112,7 +1186,7 @@ where
                 && inc != leader
                 && params.final_z > 0.0
             {
-                let (pair_count, mean_d, paired_se) = paired_diff_stats(&ordered_scores[leader], &ordered_scores[inc]);
+                let (pair_count, mean_d, paired_se) = race_paired_diff(&ordered_scores[leader], &ordered_scores[inc]);
                 if pair_count > 0 && mean_d > 0.0 && mean_d >= params.final_z * paired_se {
                     leader
                 } else {
@@ -1146,16 +1220,16 @@ where
     fn search_race<F, T>(
         &self,
         game: &G,
-        actions: &[G::Action],
+        num_candidates: usize,
         radical_factor: f64,
         seeds: &RolloutSeeds,
         rollout: &F,
     ) -> Result<ShOutcome<T::Stats>>
     where
         T: TerminalRecord,
-        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
     {
-        let num_actions = actions.len();
+        let num_actions = num_candidates;
         let target_n = self.config.search_n.max(1);
         let mut action_results: Vec<ActionResult> = (0..num_actions).map(|_| ActionResult::new()).collect();
         let mut terminal_results: Vec<T::Stats> = (0..num_actions).map(|_| T::Stats::default()).collect();
@@ -1177,13 +1251,13 @@ where
             let offset = n_planned;
 
             let batches: Vec<Vec<Result<RolloutOutcome<T>>>> = if self.parallel {
-                par::try_map_slice(&alive, |&idx| {
-                    Ok(self.simulate_batch(game, &actions[idx], batch, seeds, offset, rollout))
+                par::try_map_range(alive.len(), |i| {
+                    Ok(self.simulate_batch(game, alive[i], batch, seeds, offset, rollout))
                 })?
             } else {
                 alive
                     .iter()
-                    .map(|&idx| self.simulate_batch(game, &actions[idx], batch, seeds, offset, rollout))
+                    .map(|&idx| self.simulate_batch(game, idx, batch, seeds, offset, rollout))
                     .collect()
             };
             for (&idx, outcomes) in alive.iter().zip(batches) {
@@ -1296,7 +1370,7 @@ where
     fn simulate_batch<F, T>(
         &self,
         game: &G,
-        action: &G::Action,
+        candidate: usize,
         n: usize,
         seeds: &RolloutSeeds,
         offset: usize,
@@ -1304,9 +1378,9 @@ where
     ) -> Vec<Result<RolloutOutcome<T>>>
     where
         T: TerminalRecord,
-        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
     {
-        let run_one = |k: usize| rollout(game, action, seeds.seed_at(offset + k));
+        let run_one = |k: usize| rollout(game, candidate, seeds.seed_at(offset + k));
         if self.parallel {
             par::map_range(n, run_one)
         } else {
@@ -1358,7 +1432,7 @@ where
     fn simulate_many<F, T>(
         &self,
         game: &G,
-        action: &G::Action,
+        candidate: usize,
         n: usize,
         seeds: &RolloutSeeds,
         offset: usize,
@@ -1368,13 +1442,13 @@ where
     ) -> Result<()>
     where
         T: TerminalRecord,
-        F: Fn(&G, &G::Action, u64) -> Result<RolloutOutcome<T>> + Sync,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
     {
         // 只在挂了探针时记账：关闭时这里是每组一次的分支，而非每条 rollout
         if self.probe.is_some() {
             acc.planned += n;
         }
-        let run_one = |k: usize| rollout(game, action, seeds.seed_at(offset + k));
+        let run_one = |k: usize| rollout(game, candidate, seeds.seed_at(offset + k));
         let outcomes: Vec<Result<RolloutOutcome<T>>> = if self.parallel {
             par::map_range(n, run_one)
         } else {
@@ -1424,6 +1498,7 @@ mod tests {
     use crate::game::Game;
     use crate::game::base::BaseAction;
     use crate::game::base::basic::{BasicAction, BasicGame};
+    #[cfg(feature = "audit-arms")]
     use crate::search::NoTerminalStats;
     use crate::search::objective::{RiskConfig, RiskGate};
     use crate::testutil;
@@ -1609,6 +1684,32 @@ mod tests {
         assert_eq!(n, 4);
         assert!((mean - 10.0).abs() < 1e-12);
         assert!((se - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+    }
+
+    /// 层1：索引候选入口——候选不必是 `G::Action`，按 `0..n` 分配与排序，`actions` 即下标
+    #[cfg(feature = "audit-arms")]
+    #[test]
+    fn search_indices_ranks_non_action_candidates() -> Result<()> {
+        let _serial = serial();
+        let cfg = SearchConfig::default().with_search_n(32).with_scheme(SearchScheme::Ucb);
+        let game = testutil::basic_game()?;
+        let mut rng = StdRng::seed_from_u64(9901);
+        let fs = FlatSearch::<BasicGame>::new(cfg).with_parallel(false);
+        // 候选是「事件选项」这类不由 G::Action 表示的对象：分数只按下标 + CRN 种子合成
+        let out = fs.search_indices(&game, 3, &mut rng, |_g, idx, seed| {
+            let noise = ((seed % 1000) as f64) - 500.0;
+            Ok(match idx {
+                0 => 85_000.0 + noise,
+                1 => 84_500.0 + noise,
+                _ => 83_000.0 + noise,
+            })
+        })?;
+
+        assert_eq!(out.actions, vec![0, 1, 2], "actions 字段即候选下标");
+        assert_eq!(out.action_results.len(), 3);
+        assert!(out.action_results.iter().all(|r| r.count() > 0), "每个候选都应拿到样本");
+        assert_eq!(out.best_action_idx, 0, "头名应为合成分数最高的候选 0");
+        Ok(())
     }
 
     /// 合成分数：动作相关噪声（差分有方差，避免恒被淘汰）
@@ -1917,11 +2018,13 @@ mod tests {
     /// 层1：UCB 按组分配（跨过 search_n 即停），且分配结果可复现
     ///
     /// 组大小 4、预算 10 → 首轮每候选 4 次，之后按 UCB 追加，直到某候选达到 12。
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn test_ucb_budget_reproducible() -> Result<()> {
         let _serial = serial();
         let cfg = SearchConfig::default()
             .with_ucb(true)
+            .with_scheme(SearchScheme::Ucb)
             .with_search_n(10)
             .with_search_group_size(4);
         let game = testutil::basic_game()?;
@@ -2133,6 +2236,7 @@ mod tests {
     }
 
     /// 提取桩动作的序号（测试辅助）
+    #[cfg(feature = "audit-arms")]
     fn stub_action_id(action: &BasicAction) -> usize {
         match action.0 {
             BaseAction::Train(i) => i as usize,
@@ -2141,6 +2245,7 @@ mod tests {
     }
 
     /// 层1：SH 预算公式校验（`N ∈ {1, 2, 4, 8, 12, 16, 32}`）与全平局下有界收敛
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn sh_budget_schedule_matches_formula() -> Result<()> {
         let _serial = serial();
@@ -2259,6 +2364,7 @@ mod tests {
     }
 
     /// 层1：SH 同轮共享 CRN 种子偏移，失败槽位写 `None` 不压缩，全失败候选被剔除
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn sh_shared_crn_offset_and_failed_slot_alignment() -> Result<()> {
         let _serial = serial();
@@ -2317,6 +2423,7 @@ mod tests {
     }
 
     /// 层1：已淘汰候选即使早轮均值高于终局存活者，也绝不会被 `best_action_idx` 选中
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn sh_best_action_never_picks_eliminated_candidate() -> Result<()> {
         let _serial = serial();
@@ -2363,6 +2470,7 @@ mod tests {
     }
 
     /// 层1：决赛配对 `final_z` 守卫：大共因噪声下小配对差不误翻，真实配对优势正常翻转
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn sh_final_paired_z_guard_prevents_noisy_flip() -> Result<()> {
         let _serial = serial();
@@ -2439,6 +2547,7 @@ mod tests {
     }
 
     /// 层1：自定义排名器可覆盖轮次排序并跳过均值守卫；非法排列返回 `Err`
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn sh_custom_ranker_overrides_round_order_and_skips_mean_guard() -> Result<()> {
         let _serial = serial();
@@ -2515,6 +2624,7 @@ mod tests {
     }
 
     /// 层1：SH 并行与串行结果逐位一致（含终局下标、统计均值/标准差、轮次轨迹与有序原始分）
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn sh_parallel_serial_bitwise_identical() -> Result<()> {
         let _serial = serial();
@@ -2553,13 +2663,63 @@ mod tests {
         Ok(())
     }
 
-    /// 层1：默认 `SearchScheme::Ucb` 逐位不变，且忽略 SH ranker、探针 `sh_rounds` 为空
+    /// 层1：代码构造的默认方案与 serde 缺省一致（Race）
+    #[test]
+    fn default_scheme_is_race() {
+        assert_eq!(SearchConfig::default().scheme, SearchScheme::Race);
+    }
+
+    /// 层1：未编入 `audit-arms` 时选中 UCB / SH 必须明确报错，不静默退回；均匀分配仍可用
+    #[cfg(not(feature = "audit-arms"))]
+    #[test]
+    fn audit_arms_missing_is_loud() -> Result<()> {
+        let _serial = serial();
+        let game = testutil::basic_game()?;
+        let actions = stub_actions(2);
+
+        let ucb = FlatSearch::<BasicGame>::new(SearchConfig::default().with_scheme(SearchScheme::Ucb));
+        let mut rng = StdRng::seed_from_u64(7);
+        let err = ucb
+            .search_with(&game, &actions, &mut rng, |_g, a, s| Ok(stub_score(a, s)))
+            .expect_err("ucb 未编入应报错")
+            .to_string();
+        assert!(err.contains("audit-arms"), "错误信息应指明所需 feature：{err}");
+
+        let sh = FlatSearch::<BasicGame>::new(SearchConfig::default().with_scheme(SearchScheme::sh(8)));
+        let mut rng = StdRng::seed_from_u64(7);
+        let err = sh
+            .search_with(&game, &actions, &mut rng, |_g, a, s| Ok(stub_score(a, s)))
+            .expect_err("sh 未编入应报错")
+            .to_string();
+        assert!(err.contains("audit-arms"), "错误信息应指明所需 feature：{err}");
+
+        // 均匀分配（Ucb + use_ucb = false）是生产可选路径，不随对照臂门控
+        let uniform = FlatSearch::<BasicGame>::new(
+            SearchConfig::default()
+                .with_scheme(SearchScheme::Ucb)
+                .with_ucb(false)
+                .with_search_n(4),
+        );
+        let mut rng = StdRng::seed_from_u64(7);
+        assert!(
+            uniform
+                .search_with(&game, &actions, &mut rng, |_g, a, s| Ok(stub_score(a, s)))
+                .is_ok(),
+            "均匀分配是生产路径"
+        );
+        Ok(())
+    }
+    /// 层1：显式 UCB 时逐位不变，且忽略 SH ranker、探针 `sh_rounds` 为空
+    #[cfg(feature = "audit-arms")]
     #[test]
     fn ucb_default_golden_unchanged() -> Result<()> {
         let _serial = serial();
         let game = testutil::basic_game()?;
         let actions = game.list_actions()?;
-        let cfg = SearchConfig::default().with_search_n(12).with_search_group_size(4);
+        let cfg = SearchConfig::default()
+            .with_search_n(12)
+            .with_search_group_size(4)
+            .with_scheme(SearchScheme::Ucb);
         assert_eq!(cfg.scheme, SearchScheme::Ucb);
 
         let sink_base = Arc::new(Mutex::new(Vec::new()));
