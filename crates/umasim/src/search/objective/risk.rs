@@ -222,33 +222,37 @@ fn paired_median_loss(base_row: &[Option<f64>], cand_row: &[Option<f64>]) -> f64
 /// - `λ = 0` 时走零罚项快路径，严格把 `engine_pick` 置首；
 /// - `λ > 0` 时按综合目标分降序，平局优先 `engine_pick`，其次较小下标，不硬过滤候选。
 #[must_use]
-pub fn rank(
-    rows: &[Vec<Option<f64>>],
-    engine_pick: usize,
-    cfg: &RiskConfig,
-    ctx: &RiskContext,
-) -> Option<Vec<RiskPick>> {
+pub fn rank<R>(rows: &[R], engine_pick: usize, cfg: &RiskConfig, ctx: &RiskContext) -> Option<Vec<RiskPick>>
+where
+    R: AsRef<[Option<f64>]>,
+{
     if rows.is_empty() || engine_pick >= rows.len() {
         return None;
     }
 
-    let mut finite_rows: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
+    let lambda = effective_lambda(cfg, ctx.z_luck, ctx.gate);
+    let delta = effective_delta(cfg, ctx.sigma_rem);
+
+    // 先只求均值：零 λ 分支不需要每行的有限样本副本
     let mut means: Vec<f64> = Vec::with_capacity(rows.len());
     for row in rows {
-        let samples: Vec<f64> = row.iter().filter_map(|v| v.filter(|x| x.is_finite())).collect();
-        if samples.is_empty() {
+        let mut count = 0usize;
+        let mut sum = 0.0;
+        for value in row.as_ref() {
+            if let Some(value) = (*value).filter(|v| v.is_finite()) {
+                sum += value;
+                count += 1;
+            }
+        }
+        if count == 0 {
             return None;
         }
-        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        let mean = sum / count as f64;
         if !mean.is_finite() {
             return None;
         }
-        finite_rows.push(samples);
         means.push(mean);
     }
-
-    let lambda = effective_lambda(cfg, ctx.z_luck, ctx.gate);
-    let delta = effective_delta(cfg, ctx.sigma_rem);
 
     if lambda == 0.0 {
         let mut picks: Vec<RiskPick> = means
@@ -274,7 +278,18 @@ pub fn rank(
         return Some(picks);
     }
 
-    let base_row = &rows[engine_pick];
+    // 正 λ 才需要每行的有限样本副本（保持行内原序，浮点累加顺序不变）
+    let mut finite_rows: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        finite_rows.push(
+            row.as_ref()
+                .iter()
+                .filter_map(|value| (*value).filter(|v| v.is_finite()))
+                .collect(),
+        );
+    }
+
+    let base_row = rows[engine_pick].as_ref();
     let penalty_scale = if cfg.lambda_max > 0.0 {
         lambda / cfg.lambda_max
     } else {
@@ -290,7 +305,7 @@ pub fn rank(
             let (median_loss, penalty) = if index == engine_pick || cfg.mu == 0.0 {
                 (0.0, 0.0)
             } else {
-                let loss = paired_median_loss(base_row, &rows[index]);
+                let loss = paired_median_loss(base_row, rows[index].as_ref());
                 (loss, cfg.mu * penalty_scale * (loss - delta).max(0.0))
             };
             let objective = (1.0 - lambda) * mean + lambda * ucvar - penalty;
@@ -318,7 +333,10 @@ pub fn rank(
 
 /// 风险排序后的首选候选（等价于 `rank(...).and_then(|v| v.into_iter().next())`）
 #[must_use]
-pub fn pick(rows: &[Vec<Option<f64>>], engine_pick: usize, cfg: &RiskConfig, ctx: &RiskContext) -> Option<RiskPick> {
+pub fn pick<R>(rows: &[R], engine_pick: usize, cfg: &RiskConfig, ctx: &RiskContext) -> Option<RiskPick>
+where
+    R: AsRef<[Option<f64>]>,
+{
     rank(rows, engine_pick, cfg, ctx).and_then(|v| v.into_iter().next())
 }
 
@@ -604,7 +622,8 @@ mod tests {
     fn degenerate_inputs_return_none() {
         let cfg = RiskConfig::default();
         let ctx = RiskContext::default();
-        assert!(rank(&[], 0, &cfg, &ctx).is_none());
+        let empty: [Vec<Option<f64>>; 0] = [];
+        assert!(rank(&empty, 0, &cfg, &ctx).is_none());
         assert!(rank(&[vec![Some(1.0)]], 1, &cfg, &ctx).is_none(), "engine_pick 越界");
         assert!(rank(&[vec![None, None]], 0, &cfg, &ctx).is_none(), "无有效样本");
         assert!(

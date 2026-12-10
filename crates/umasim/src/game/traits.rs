@@ -58,6 +58,76 @@ pub fn sample_bucket_once(weights: &[i32], rng: &mut impl Rng) -> Option<usize> 
     bucket_of(word, weights)
 }
 
+/// 优先选意向槽；若不可行，用同一个随机字在可行槽中重新分桶。
+///
+/// `intended` 是用原权重算出的槽，`blocked` 判断该槽的占位约束。
+/// 仅回退时调用 `weights`；无可行权重时返回 `None`。此函数不消费随机流。
+#[inline]
+pub fn resolve_training_slot(
+    word: u64,
+    intended: usize,
+    weights: impl FnOnce() -> [i32; 5],
+    blocked: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if !blocked(intended) {
+        return Some(intended);
+    }
+    let mut weights = weights();
+    for (train, weight) in weights.iter_mut().enumerate() {
+        if blocked(train) {
+            *weight = 0;
+        }
+    }
+    bucket_of(word, &weights)
+}
+
+/// 按已选基础行计算训练收益（含 PT 和体力），不做剧本增益或裁剪。
+///
+/// `status_bonus_mult` 按速耐力根智 PT 排列，传入已计算的成长率乘子。
+#[inline]
+pub fn training_value_from_row(
+    basic_value: &[i32; 7],
+    buffs: &CardTrainingEffect,
+    train: usize,
+    motivation: i32,
+    person_count: usize,
+    status_bonus_mult: &[f32; 6],
+) -> ActionValue {
+    let basic_motivation = ((motivation - 3) * 10) as f32;
+    let m_youqing = 1.0 + 0.01 * buffs.youqing;
+    let m_ganjing = 1.0 + 0.01 * basic_motivation * (1.0 + 0.01 * buffs.ganjing as f32);
+    let m_xunlian = 1.0 + 0.01 * buffs.xunlian as f32;
+    let m_person = 1.0 + 0.05 * person_count as f32;
+    let mut ret = ActionValue::default();
+    for i in 0..6 {
+        let basic = basic_value[i];
+        if basic > 0 {
+            let base_val = (basic + buffs.bonus[i]) as f32;
+            let real_value = base_val * m_youqing * m_ganjing * m_xunlian * m_person * status_bonus_mult[i];
+            ret.status_pt[i] = real_value.floor() as i32;
+        }
+    }
+    ret.vital = basic_value[6];
+    if train == 4 && buffs.youqing > 0.0 {
+        ret.vital += buffs.wiz_vital_bonus;
+    }
+    if ret.vital < 0 {
+        ret.vital = (ret.vital as f32 * (1.0 - 0.01 * buffs.vital_cost_drop)) as i32;
+    }
+    ret
+}
+
+/// 返回应用卡面、状态及剧本修正前的训练失败率（百分比，封顶 99）。
+#[inline]
+pub fn base_training_failure_rate(vital: f32, threshold: f32) -> f32 {
+    let base = if vital < threshold {
+        (100.0 - vital) * (threshold - vital) / 40.0
+    } else {
+        0.0
+    };
+    base.clamp(0.0, 99.0)
+}
+
 /// 训练基础值表来源（剧本钩子）
 ///
 /// 「无剧本」基础局由 [`crate::game::base`] 的 `BasicGame` 提供内置默认表；
@@ -336,17 +406,7 @@ pub trait Game: Clone + TrainingValueSource {
         };
         let word = rng.next_u64();
         let intended = bucket_of(word, &weights).unwrap_or(0);
-        let chosen = if blocked(intended) {
-            let mut feasible = weights;
-            for (train, weight) in feasible.iter_mut().enumerate() {
-                if blocked(train) {
-                    *weight = 0;
-                }
-            }
-            bucket_of(word, &feasible)
-        } else {
-            Some(intended)
-        };
+        let chosen = resolve_training_slot(word, intended, || weights, blocked);
         match chosen {
             Some(train) => {
                 self.distribution_mut()[train].push(person_index);
@@ -548,41 +608,17 @@ pub trait Game: Clone + TrainingValueSource {
         let train_level = self.train_level(train).clamp(1, rows.len()) - 1;
         // 人数（含 NPC 与分身占位，排除理事长和记者）
         let person_count = self.count_training_persons(train);
-        // 基础值
-        let basic_value = &rows[train_level];
-        let basic_motivation = ((self.uma().motivation - 3) * 10) as f32;
-        // 成长率
-        let b = &self.uma().five_status_bonus;
-        let status_bonus = [b[0], b[1], b[2], b[3], b[4], 0];
-        let mut ret = ActionValue::default();
-        // 副属性
-        for ((slot, basic), bonus) in ret.status_pt.iter_mut().zip(basic_value).zip(&buffs.bonus) {
-            if *basic > 0 {
-                *slot = basic + bonus;
-            }
-        }
-        ret.vital = basic_value[6];
-        // 直接计算。假设 buffs 里已经算好中间加成
-        for i in 0..6 {
-            if basic_value[i] > 0 {
-                let real_value = ret.status_pt[i] as f32
-                    * (1.0 + 0.01 * buffs.youqing)
-                    * (1.0 + 0.01 * basic_motivation * (1.0 + 0.01 * buffs.ganjing as f32))
-                    * (1.0 + 0.01 * buffs.xunlian as f32)
-                    * (1.0 + 0.05 * person_count as f32)
-                    * (1.0 + 0.01 * status_bonus[i] as f32);
-                ret.status_pt[i] = real_value.floor() as i32;
-            }
-        }
-        // 智力回体
-        if train == 4 && buffs.youqing > 0.0 {
-            ret.vital += buffs.wiz_vital_bonus;
-        }
-        // 体力消耗降低
-        if ret.vital < 0 {
-            ret.vital = (ret.vital as f32 * (1.0 - 0.01 * buffs.vital_cost_drop)) as i32;
-        }
-        Ok(ret)
+        let uma = self.uma();
+        let [speed, stamina, power, guts, wisdom] = uma.five_status_bonus;
+        let status_bonus_mult = [speed, stamina, power, guts, wisdom, 0].map(|bonus| 1.0 + 0.01 * bonus as f32);
+        Ok(training_value_from_row(
+            &rows[train_level],
+            buffs,
+            train,
+            uma.motivation,
+            person_count,
+            &status_bonus_mult,
+        ))
     }
 
     /// 粗略拟合的训练失败率，二次函数 A*(x0-x)^2+B*(x0-x)
@@ -607,13 +643,7 @@ pub trait Game: Clone + TrainingValueSource {
         } else {
             0.0
         };
-        // 原始失败率最大99%（输入均为整数转来的有限值，不存在 NaN 口径差异）
-        let mut f = if vital < x0 {
-            (100.0 - vital) * (x0 - vital) / 40.0
-        } else {
-            0.0
-        }
-        .clamp(0.0, 99.0);
+        let mut f = base_training_failure_rate(vital, x0);
         // 如果有不擅长练习，失败率可能达到100%
         f = (f * (100.0 - buffs.fail_rate_drop) / 100.0 + bias).clamp(0.0, 100.0);
         Ok(f)
@@ -670,6 +700,44 @@ mod tests {
     use rand_distr::weighted::WeightedIndex;
 
     use super::*;
+
+    #[test]
+    fn training_slot_preserves_intent_and_reuses_word_on_fallback() {
+        let weights = || [100, 200, 100, 100, 100];
+        let word = 1u64 << 63;
+        let intended = 2;
+        assert_eq!(bucket_of(word, &weights()), Some(intended));
+        assert_eq!(
+            resolve_training_slot(word, intended, || panic!("意向槽可用，不应构造回退权重"), |_| false),
+            Some(intended)
+        );
+        assert_eq!(
+            resolve_training_slot(word, intended, weights, |train| train == 2),
+            Some(1)
+        );
+        assert_eq!(resolve_training_slot(word, intended, weights, |_| true), None);
+    }
+
+    #[test]
+    fn training_value_from_row_applies_all_multipliers_and_vital_rules() {
+        let row = [7, 0, -1, 0, 0, 3, -11];
+        let buffs = CardTrainingEffect {
+            youqing: 25.0,
+            ganjing: 20,
+            xunlian: 20,
+            bonus: [2; 6],
+            wiz_vital_bonus: 4,
+            vital_cost_drop: 25.0,
+            ..Default::default()
+        };
+        let growth = [1.1, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let speed = training_value_from_row(&row, &buffs, 0, 4, 2, &growth);
+        assert_eq!(speed.status_pt, [18, 0, 0, 0, 0, 9]);
+        assert_eq!(speed.vital, -8);
+        let wisdom = training_value_from_row(&row, &buffs, 4, 4, 2, &growth);
+        assert_eq!(wisdom.status_pt, speed.status_pt);
+        assert_eq!(wisdom.vital, -5);
+    }
 
     /// 零分配分桶采样与 rand 整数 `WeightedIndex` 逐位等价
     ///

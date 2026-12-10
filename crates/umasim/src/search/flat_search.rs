@@ -1,7 +1,7 @@
 //! 扁平蒙特卡洛搜索
 //!
-//! 对每个合法动作执行多次模拟，统计分数分布后选最优动作。两种资源分配：
-//! 均匀分配（各候选同次数）与 UCB 动态分配（好的动作拿更多次数）。
+//! 对每个合法动作执行多次模拟，统计分数分布后选最优动作。默认按 Race 动态分配，
+//! 也支持均匀分配以及用于审计的 UCB / SH。
 //!
 //! 内核不认识任何剧本：**一次 rollout 怎么跑由调用方以闭包注入**，剧本特判留在
 //! 剧本侧；候选分配、CRN 种子、统计与排序全走同一份实现。这样剧本侧的特殊分发不会
@@ -18,12 +18,14 @@ use umaai_core::RolloutSeeds;
 use umaai_core::diag::DiagGuard;
 
 use super::config::{SearchConfig, SearchScheme};
-use super::objective::risk::effective_lambda;
 use super::objective::{Objective, RiskContext};
 use super::par;
 use super::result::{ActionResult, OrderedRollouts, SearchOutput};
 use super::searchable::FlatSearchGame;
 use super::terminal::{NoTerminal, RolloutOutcome, TerminalRecord};
+
+mod race;
+pub use race::{RaceFinish, RaceFirstRound, RacePrimed};
 
 /// 单个候选在一次搜索中的全部累加结果
 ///
@@ -84,8 +86,16 @@ impl<D> CandidateAccum<D> {
     }
 }
 
+/// 同次搜索共享的种子及观测元数据
+pub(super) struct SearchRoot {
+    seeds: RolloutSeeds,
+    radical_factor: f64,
+    stage_key: u64,
+    probe_started: Option<Instant>,
+}
+
 /// 探针的三份候选计数（`planned` / `succeeded` / `failed` 同序同长）
-struct ProbeCounts {
+pub(super) struct ProbeCounts {
     /// 每候选**计划**的 rollout 次数
     planned: Vec<usize>,
     /// 每候选**成功**的 rollout 次数
@@ -134,6 +144,7 @@ struct ShParams {
 }
 
 /// SH 搜索的内部完整结果
+#[cfg(feature = "audit-arms")]
 struct ShOutcome<D> {
     action_results: Vec<ActionResult>,
     terminal_results: Vec<D>,
@@ -164,9 +175,9 @@ pub struct SearchProbe {
     pub failed: Vec<usize>,
     /// 本次搜索的激进度因子
     pub radical_factor: f64,
-    /// 加权平均分口径下的中选下标（观测量，不保证等于调用方实际执行的动作）
+    /// 搜索内核中选的下标（观测量，不保证等于调用方实际执行的动作）
     pub best_action_idx: usize,
-    /// SH 每轮结束后的存活候选下标序列（UCB / 均匀分配下为空）
+    /// SH 或 Race 每轮结束后的存活候选下标序列（UCB / 均匀分配下为空）
     pub sh_rounds: Vec<Vec<usize>>,
     /// 内核开始时刻（与外层链路对齐用）
     pub started: Instant,
@@ -191,11 +202,103 @@ impl SearchProbe {
     }
 }
 
-/// Racing 首轮批次样本数（与剧本 `RACE_INIT_N` 一致）
-const RACE_INIT_N: usize = 64;
+/// rollout 批次归约与探针写出的共享部件
+///
+/// UCB / SH / Race 三条调度路径共用同一份「批次 → 累加器」和探针实现；
+/// 独立成类型后，Race 子模块只认识本部件，不再反向引用 [`FlatSearch`]。
+pub(super) struct RolloutRuntime {
+    /// 是否并行执行 rollout
+    parallel: bool,
+    /// rollout 失败是否让整次搜索失败
+    strict: bool,
+    /// 成本探针出口（仅测量用；`Arc` 克隆，未挂探针时为零成本 `None`）
+    probe: Option<Arc<Mutex<Vec<SearchProbe>>>>,
+}
 
-/// Racing 触发统计显著性淘汰所需的最小有效配对数（与剧本 `RACE_MIN_PAIRED` 一致）
-const RACE_MIN_PAIRED: usize = 32;
+impl RolloutRuntime {
+    /// 是否并行执行 rollout
+    pub(super) fn is_parallel(&self) -> bool {
+        self.parallel
+    }
+
+    /// 归约一批 rollout：保序累加成功项，失败按 strict 策略处理
+    ///
+    /// 失败槽位写 `None` 不压缩，成功项按传入顺序累加，浮点求和顺序与旧实现逐项一致。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_batch<T: TerminalRecord>(
+        &self,
+        stage: &str,
+        candidate_idx: usize,
+        offset: usize,
+        outcomes: impl IntoIterator<Item = Result<RolloutOutcome<T>>>,
+        action_result: &mut ActionResult,
+        terminal_result: &mut T::Stats,
+        ordered: &mut Vec<Option<f64>>,
+        failed: &mut usize,
+    ) -> Result<()> {
+        for (k, outcome) in outcomes.into_iter().enumerate() {
+            let slot = offset + k;
+            match outcome {
+                Ok(v) => {
+                    action_result.add(v.score);
+                    v.terminal.accumulate_into(terminal_result);
+                    ordered.push(Some(v.score));
+                }
+                Err(e) => {
+                    if self.strict {
+                        return Err(e).with_context(|| {
+                            format!("候选 {candidate_idx} rollout {slot} 失败（strict_rollout 已开启）")
+                        });
+                    }
+                    debug!("[搜索][{stage}] 候选 {candidate_idx} rollout {slot} 失败: {e}");
+                    *failed += 1;
+                    ordered.push(None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 搜索成功结束时向已挂载的探针写入一次完整记录
+    pub(super) fn emit_probe(
+        &self,
+        turn: usize,
+        root: &SearchRoot,
+        counts: Option<ProbeCounts>,
+        best_action_idx: usize,
+        sh_rounds: Vec<Vec<usize>>,
+    ) {
+        if let (Some(sink), Some(counts), Some(started)) = (self.probe.as_ref(), counts, root.probe_started) {
+            let probe = SearchProbe {
+                turn,
+                stage_key: root.stage_key,
+                candidates: counts.planned.len(),
+                planned: counts.planned,
+                succeeded: counts.succeeded,
+                failed: counts.failed,
+                radical_factor: root.radical_factor,
+                best_action_idx,
+                sh_rounds,
+                started,
+                elapsed: started.elapsed(),
+            };
+            match sink.lock() {
+                Ok(mut v) => v.push(probe),
+                Err(e) => warn!("[搜索][探针] 记录失败（锁中毒）: {e}"),
+            }
+        }
+    }
+}
+
+/// 汇总 rollout 失败次数并告警
+///
+/// 不中断搜索（避免偶发失败拖垮实时通道层），但必须在日志里留下痕迹：
+/// 静默丢弃会把「跑失败」混同于「跑出来分低」。
+pub(super) fn warn_rollout_failures(total_failed: usize, stage: &str) {
+    if total_failed > 0 {
+        warn!("[搜索][{stage}] {total_failed} 次 rollout 失败，对应候选的样本数少于计划值");
+    }
+}
 
 /// Racing 的 Z 阈值：随累计样本量递增收紧
 ///
@@ -421,6 +524,15 @@ where
         self
     }
 
+    /// 摘出批次归约与探针部件（探针 `Arc` 克隆，未挂探针时为零成本）
+    fn runtime(&self) -> RolloutRuntime {
+        RolloutRuntime {
+            parallel: self.parallel,
+            strict: self.strict_rollout,
+            probe: self.probe.clone(),
+        }
+    }
+
     /// 设置排序目标（`Risk` 需要配合 [`Self::with_risk_context`]）
     pub fn with_objective(mut self, objective: Objective) -> Self {
         self.objective = objective;
@@ -622,36 +734,11 @@ where
         F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
         R: FnMut(&ShRoundView<'_, T::Stats>) -> Result<ShRanking>,
     {
-        if num_candidates == 0 {
-            bail!("没有可用动作");
-        }
-        ensure!(
-            G::SUPPORTS_TRUNCATED_LEAF || self.config.max_depth == 0,
-            "本剧本没有 leaf 估值器，max_depth 必须为 0（当前 {}）",
-            self.config.max_depth
-        );
-
-        let radical_factor = self.compute_radical_factor(game);
-        // 本次搜索的 rollout 种子表：所有候选共享，由传入 rng 派生（可复现性入口）
-        let seeds = RolloutSeeds::from_rng(rng);
-        // 阶段键只求值一次：探针与重播种共用同一值，避免「挂探针会改变行为」
-        let stage_key = game.crn_stage_key();
-        debug!(
-            "[回合 {}] 开始搜索: {} 个动作, search_n={}, max_depth={}, radical_factor={:.1}, scheme={:?}, ucb={}, 根种子={:#018x}",
-            game.turn(),
-            num_candidates,
-            self.config.search_n,
-            self.config.max_depth,
-            radical_factor,
-            self.config.scheme,
-            self.config.use_ucb,
-            seeds.root()
-        );
-
+        let root = self.begin_search(game, num_candidates, rng)?;
+        let seeds = &root.seeds;
+        let radical_factor = root.radical_factor;
         // rollout 期间静默诊断输出（RAII，Err 提前返回同样恢复）
         let _diag_guard = DiagGuard::suppress();
-        // 探针关闭时不取时钟，避免为不用的数字付钟表开销
-        let probe_started = self.probe.as_ref().map(|_| Instant::now());
         let record = self.config.record_ordered_rollouts;
 
         let (out, probe_counts, sh_rounds) = match self.config.scheme {
@@ -659,7 +746,7 @@ where
                 let collected = if self.config.use_ucb {
                     #[cfg(feature = "audit-arms")]
                     {
-                        self.search_ucb(game, num_candidates, radical_factor, &seeds, &rollout)?
+                        self.search_ucb(game, num_candidates, radical_factor, seeds, &rollout)?
                     }
                     #[cfg(not(feature = "audit-arms"))]
                     {
@@ -668,7 +755,7 @@ where
                         );
                     }
                 } else {
-                    self.search_uniform(game, num_candidates, &seeds, &rollout)?
+                    self.search_uniform(game, num_candidates, seeds, &rollout)?
                 };
 
                 // 某候选一次都没跑成功时统计全空，继续用下去等于拿垃圾数据排序
@@ -723,7 +810,7 @@ where
                 {
                     let params = ShParams { target_n, eliminate_z, final_z };
                     let outcome =
-                        self.search_sh(game, num_candidates, radical_factor, &seeds, &rollout, params, ranker)?;
+                        self.search_sh(game, num_candidates, radical_factor, seeds, &rollout, params, ranker)?;
                     let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
                         planned: outcome.planned,
                         succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
@@ -746,49 +833,96 @@ where
                 }
             }
             SearchScheme::Race => {
-                let outcome = self.search_race(game, num_candidates, radical_factor, &seeds, &rollout)?;
-                let probe_counts = self.probe.as_ref().map(|_| ProbeCounts {
-                    planned: outcome.planned,
-                    succeeded: outcome.action_results.iter().map(|r| r.count() as usize).collect(),
-                    failed: outcome.failed,
-                });
-                let mut out = SearchOutput::with_terminals_and_best(
-                    (0..num_candidates).collect(),
-                    outcome.action_results,
-                    outcome.terminal_results,
-                    radical_factor,
-                    outcome.best_action_idx,
+                // 旧入口沿用搜索器预配的上下文；没有上下文时保持纯均值。
+                let risk = match (&self.objective, self.risk_ctx) {
+                    (Objective::Risk(config), Some(context)) => Some((config, context)),
+                    _ => None,
+                };
+                let primed = RacePrimed::start(
+                    self.runtime(),
+                    game,
+                    num_candidates,
+                    root,
+                    rollout,
+                    self.config.search_n.max(1),
+                    self.config.record_ordered_rollouts,
                 )?;
-                if record {
-                    out.ordered_rollouts = Some(OrderedRollouts {
-                        root_seed: seeds.root(),
-                        per_candidate: outcome.ordered_scores,
-                    });
-                }
-                (out, probe_counts, outcome.sh_rounds)
+                return Ok(primed.finish(risk)?.output);
             }
         };
 
-        if let (Some(sink), Some(counts), Some(started)) = (self.probe.as_ref(), probe_counts, probe_started) {
-            let probe = SearchProbe {
-                turn: game.turn() as usize,
-                stage_key,
-                candidates: num_candidates,
-                planned: counts.planned,
-                succeeded: counts.succeeded,
-                failed: counts.failed,
-                radical_factor,
-                best_action_idx: out.best_action_idx,
-                sh_rounds,
-                started,
-                elapsed: started.elapsed(),
-            };
-            match sink.lock() {
-                Ok(mut v) => v.push(probe),
-                Err(e) => warn!("[搜索][探针] 记录失败（锁中毒）: {e}"),
-            }
-        }
+        self.runtime().emit_probe(
+            game.turn() as usize,
+            &root,
+            probe_counts,
+            out.best_action_idx,
+            sh_rounds,
+        );
         Ok(out)
+    }
+
+    /// 采样 Race 首轮并保序归约，剔除零成功候选后暂停在统计淘汰前。
+    ///
+    /// 候选以原始下标传入 rollout；所有候选的同序号 rollout 共用同一 CRN 种子。
+    /// 仅在 Race 方案下可用。开始采样时从决策 RNG 取一字，续跑不再访问 RNG。
+    pub fn sample_race_first<'a, F, T>(
+        &'a self,
+        game: &'a G,
+        num_candidates: usize,
+        rng: &mut StdRng,
+        rollout: F,
+    ) -> Result<RacePrimed<'a, G, F, T>>
+    where
+        T: TerminalRecord,
+        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
+    {
+        ensure!(self.config.scheme == SearchScheme::Race, "首轮暂停仅支持 Race 分配方案");
+        let root = self.begin_search(game, num_candidates, rng)?;
+        let _diag_guard = DiagGuard::suppress();
+        RacePrimed::start(
+            self.runtime(),
+            game,
+            num_candidates,
+            root,
+            rollout,
+            self.config.search_n.max(1),
+            self.config.record_ordered_rollouts,
+        )
+    }
+
+    fn begin_search(&self, game: &G, num_candidates: usize, rng: &mut StdRng) -> Result<SearchRoot> {
+        if num_candidates == 0 {
+            bail!("没有可用动作");
+        }
+        ensure!(
+            G::SUPPORTS_TRUNCATED_LEAF || self.config.max_depth == 0,
+            "本剧本没有 leaf 估值器，max_depth 必须为 0（当前 {}）",
+            self.config.max_depth
+        );
+
+        let radical_factor = self.compute_radical_factor(game);
+        // 本次搜索的 rollout 种子表：所有候选共享，由传入 rng 派生（可复现性入口）
+        let seeds = RolloutSeeds::from_rng(rng);
+        // 阶段键只求值一次：探针与重播种共用同一值，避免「挂探针会改变行为」
+        let stage_key = game.crn_stage_key();
+        debug!(
+            "[回合 {}] 开始搜索: {} 个动作, search_n={}, max_depth={}, radical_factor={:.1}, scheme={:?}, ucb={}, 根种子={:#018x}",
+            game.turn(),
+            num_candidates,
+            self.config.search_n,
+            self.config.max_depth,
+            radical_factor,
+            self.config.scheme,
+            self.config.use_ucb,
+            seeds.root()
+        );
+
+        Ok(SearchRoot {
+            seeds,
+            radical_factor,
+            stage_key,
+            probe_started: self.probe.as_ref().map(|_| Instant::now()),
+        })
     }
 
     /// 单次 rollout，并在终局就地提取观测记录
@@ -1034,7 +1168,8 @@ where
         if num_actions == 1 {
             let outcomes = self.simulate_batch(game, 0, params.target_n, seeds, 0, rollout);
             planned[0] += params.target_n;
-            self.apply_sh_batch(
+            self.runtime().apply_batch(
+                "SH",
                 0,
                 0,
                 outcomes,
@@ -1046,7 +1181,7 @@ where
             if action_results[0].count() == 0 {
                 bail!("候选动作 0 的全部 rollout 均失败，搜索结果不可用");
             }
-            Self::warn_failure_count(failed[0], "SH");
+            warn_rollout_failures(failed[0], "SH");
             return Ok(ShOutcome {
                 action_results,
                 terminal_results,
@@ -1091,7 +1226,8 @@ where
             };
             for (&idx, outcomes) in alive.iter().zip(batches) {
                 planned[idx] += group_size;
-                self.apply_sh_batch(
+                self.runtime().apply_batch(
+                    "SH",
                     idx,
                     offset,
                     outcomes,
@@ -1199,7 +1335,7 @@ where
         }
 
         let total_failed: usize = failed.iter().sum();
-        Self::warn_failure_count(total_failed, "SH");
+        warn_rollout_failures(total_failed, "SH");
 
         Ok(ShOutcome {
             action_results,
@@ -1212,161 +1348,8 @@ where
         })
     }
 
-    /// 自适应 CRN 配对 Racing（逐位对齐剧本 `run_race_search_inner` 的无 D-ARC 路径）
-    ///
-    /// 从 [`RACE_INIT_N`] 起步按倍增批次推进至 `search_n`；所有存活候选共享同索引 CRN 种子，
-    /// 每轮以加权均值头名为基准，淘汰「配对样本足够且差分均值显著为正」的候选；
-    /// 仅剩 1 个存活候选或预算耗尽即终止。
-    fn search_race<F, T>(
-        &self,
-        game: &G,
-        num_candidates: usize,
-        radical_factor: f64,
-        seeds: &RolloutSeeds,
-        rollout: &F,
-    ) -> Result<ShOutcome<T::Stats>>
-    where
-        T: TerminalRecord,
-        F: Fn(&G, usize, u64) -> Result<RolloutOutcome<T>> + Sync,
-    {
-        let num_actions = num_candidates;
-        let target_n = self.config.search_n.max(1);
-        let mut action_results: Vec<ActionResult> = (0..num_actions).map(|_| ActionResult::new()).collect();
-        let mut terminal_results: Vec<T::Stats> = (0..num_actions).map(|_| T::Stats::default()).collect();
-        let mut ordered_scores: Vec<Vec<Option<f64>>> = (0..num_actions).map(|_| Vec::new()).collect();
-        let mut planned = vec![0usize; num_actions];
-        let mut failed = vec![0usize; num_actions];
-        let mut alive: Vec<usize> = (0..num_actions).collect();
-        let mut n_planned = 0usize;
-        let mut race_rounds: Vec<Vec<usize>> = Vec::new();
-        let best_action_idx: usize;
-
-        loop {
-            let next_target = if n_planned == 0 {
-                RACE_INIT_N.min(target_n)
-            } else {
-                (n_planned * 2).min(target_n)
-            };
-            let batch = next_target.saturating_sub(n_planned);
-            let offset = n_planned;
-
-            let batches: Vec<Vec<Result<RolloutOutcome<T>>>> = if self.parallel {
-                par::try_map_range(alive.len(), |i| {
-                    Ok(self.simulate_batch(game, alive[i], batch, seeds, offset, rollout))
-                })?
-            } else {
-                alive
-                    .iter()
-                    .map(|&idx| self.simulate_batch(game, idx, batch, seeds, offset, rollout))
-                    .collect()
-            };
-            for (&idx, outcomes) in alive.iter().zip(batches) {
-                planned[idx] += batch;
-                self.apply_sh_batch(
-                    idx,
-                    offset,
-                    outcomes,
-                    &mut action_results[idx],
-                    &mut terminal_results[idx],
-                    &mut ordered_scores[idx],
-                    &mut failed[idx],
-                )?;
-            }
-            n_planned = next_target;
-
-            alive.retain(|&idx| action_results[idx].count() > 0);
-            if alive.is_empty() {
-                bail!("所有存活候选动作的 rollout 均失败，搜索结果不可用");
-            }
-
-            let leader = alive
-                .iter()
-                .copied()
-                .max_by(|&a, &b| {
-                    action_results[a]
-                        .weighted_mean(radical_factor)
-                        .total_cmp(&action_results[b].weighted_mean(radical_factor))
-                        .then_with(|| b.cmp(&a))
-                })
-                .unwrap_or(alive[0]);
-
-            if alive.len() == 1 || n_planned >= target_n {
-                race_rounds.push(alive.clone());
-                best_action_idx = leader;
-                break;
-            }
-
-            // 风险目标激活时，在同 n 存活集上保护右尾候选不被均值检验误杀
-            let mut protected = vec![false; num_actions];
-            if let Objective::Risk(cfg) = &self.objective
-                && let Some(ctx) = self.risk_ctx.as_ref()
-                && let Some(leader_local) = alive.iter().position(|&idx| idx == leader)
-                && effective_lambda(cfg, ctx.z_luck, ctx.gate) > 0.0
-            {
-                let alive_rows: Vec<Vec<Option<f64>>> = alive.iter().map(|&idx| ordered_scores[idx].clone()).collect();
-                if let Ok(Some(picks)) = self.objective.rank(&alive_rows, leader_local, self.risk_ctx.as_ref()) {
-                    if let Some(top) = picks.first() {
-                        protected[alive[top.index]] = true;
-                    }
-                    let leader_obj = picks
-                        .iter()
-                        .find(|p| p.index == leader_local)
-                        .map(|p| p.objective)
-                        .unwrap_or(f64::NEG_INFINITY);
-                    for pick in &picks {
-                        if pick.objective >= leader_obj {
-                            protected[alive[pick.index]] = true;
-                        }
-                    }
-                }
-            }
-
-            let z = race_z_threshold(n_planned);
-            let leader_wmean = action_results[leader].weighted_mean(radical_factor);
-            alive.retain(|&idx| {
-                if idx == leader || protected[idx] {
-                    return true;
-                }
-                if action_results[idx].weighted_mean(radical_factor) >= leader_wmean {
-                    return true;
-                }
-                let (pair_count, mean_d, paired_se) = race_paired_diff(&ordered_scores[leader], &ordered_scores[idx]);
-                !(pair_count >= RACE_MIN_PAIRED && mean_d > 0.0 && mean_d >= z * paired_se)
-            });
-            race_rounds.push(alive.clone());
-
-            if alive.len() == 1 {
-                best_action_idx = alive[0];
-                break;
-            }
-        }
-
-        // 终局在同 n 存活集内做风险裁决（λ = 0 时首位仍是 engine_pick）
-        let mut final_best = best_action_idx;
-        if let Objective::Risk(_) = &self.objective
-            && self.risk_ctx.is_some()
-            && let Some(leader_local) = alive.iter().position(|&idx| idx == final_best)
-        {
-            let alive_rows: Vec<Vec<Option<f64>>> = alive.iter().map(|&idx| ordered_scores[idx].clone()).collect();
-            if let Ok(Some(picks)) = self.objective.rank(&alive_rows, leader_local, self.risk_ctx.as_ref())
-                && let Some(top) = picks.first()
-            {
-                final_best = alive[top.index];
-            }
-        }
-
-        Self::warn_failure_count(failed.iter().sum(), "RACE");
-        Ok(ShOutcome {
-            action_results,
-            terminal_results,
-            ordered_scores,
-            planned,
-            failed,
-            best_action_idx: final_best,
-            sh_rounds: race_rounds,
-        })
-    }
     /// 对单个候选保序执行一批 `n` 次 rollout（供 SH 轮次并行调度复用）
+    #[cfg(feature = "audit-arms")]
     fn simulate_batch<F, T>(
         &self,
         game: &G,
@@ -1386,41 +1369,6 @@ where
         } else {
             (0..n).map(run_one).collect()
         }
-    }
-
-    /// 将一批 rollout 结果按 CRN 槽位顺序累加进 SH 候选状态（失败槽位写 `None` 不压缩）
-    #[allow(clippy::too_many_arguments)]
-    fn apply_sh_batch<T: TerminalRecord>(
-        &self,
-        candidate_idx: usize,
-        offset: usize,
-        outcomes: Vec<Result<RolloutOutcome<T>>>,
-        action_result: &mut ActionResult,
-        terminal_result: &mut T::Stats,
-        ordered: &mut Vec<Option<f64>>,
-        failed: &mut usize,
-    ) -> Result<()> {
-        for (k, outcome) in outcomes.into_iter().enumerate() {
-            let slot = offset + k;
-            match outcome {
-                Ok(v) => {
-                    action_result.add(v.score);
-                    v.terminal.accumulate_into(terminal_result);
-                    ordered.push(Some(v.score));
-                }
-                Err(e) => {
-                    if self.strict_rollout {
-                        return Err(e).with_context(|| {
-                            format!("候选 {candidate_idx} rollout {slot} 失败（strict_rollout 已开启）")
-                        });
-                    }
-                    debug!("[搜索][SH] 候选 {candidate_idx} rollout {slot} 失败: {e}");
-                    *failed += 1;
-                    ordered.push(None);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// 对同一候选执行 `n` 次 rollout，保序收集后累加进 `acc`
@@ -1477,14 +1425,7 @@ where
     /// 静默丢弃会把「跑失败」混同于「跑出来分低」。
     fn warn_failures<D>(collected: &[CandidateAccum<D>], stage: &str) {
         let total_failed: usize = collected.iter().map(|acc| acc.failed).sum();
-        Self::warn_failure_count(total_failed, stage);
-    }
-
-    /// 按总失败次数输出统一告警
-    fn warn_failure_count(total_failed: usize, stage: &str) {
-        if total_failed > 0 {
-            warn!("[搜索][{stage}] {total_failed} 次 rollout 失败，对应候选的样本数少于计划值");
-        }
+        warn_rollout_failures(total_failed, stage);
     }
 }
 
@@ -1494,6 +1435,7 @@ mod tests {
 
     use rand::RngCore;
 
+    use super::race::RACE_INIT_N;
     use super::*;
     use crate::game::Game;
     use crate::game::base::BaseAction;
@@ -1684,6 +1626,170 @@ mod tests {
         assert_eq!(n, 4);
         assert!((mean - 10.0).abs() < 1e-12);
         assert!((se - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn race_paused_view_preserves_all_candidates_at_budget_limit() -> Result<()> {
+        let _serial = serial();
+        let game = testutil::basic_game()?;
+        let cfg = SearchConfig::default()
+            .with_search_n(8)
+            .with_record_ordered_rollouts(true);
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let search = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_probe(sink.clone());
+        let mut rng = StdRng::seed_from_u64(27);
+        let mut expected_rng = rng.clone();
+        let seeds = RolloutSeeds::from_rng(&mut expected_rng);
+        let calls = Mutex::new(Vec::new());
+        let diag_before = umaai_core::diag::enabled();
+        let primed = search.sample_race_first(&game, 3, &mut rng, |_g, idx, seed| {
+            assert!(!umaai_core::diag::enabled());
+            calls.lock().expect("调用记录锁").push((idx, seed));
+            if idx == 0 || (idx == 2 && seed == seeds.seed_at(3)) {
+                bail!("synthetic rollout failure");
+            }
+            Ok(RolloutOutcome {
+                score: 100.0 - idx as f64,
+                terminal: StubTerminal { seed_low: (seed % 2) as f64 },
+            })
+        })?;
+        assert_eq!(umaai_core::diag::enabled(), diag_before);
+        assert_eq!(rng.next_u64(), expected_rng.next_u64());
+        assert!(sink.lock().expect("探针锁").is_empty(), "暂停时不应该终结探针");
+        let first = primed.first_round();
+        assert_eq!(first.leader_idx, 1);
+        assert_eq!(
+            first.action_results.iter().map(ActionResult::count).collect::<Vec<_>>(),
+            vec![0, 8, 7]
+        );
+        assert_eq!(first.terminal_results[1].seed_low.count(), 8);
+        assert_eq!(first.terminal_results[2].seed_low.count(), 7);
+        let risk_config = RiskConfig::default();
+        let done = primed.finish(Some((&risk_config, RiskContext::default())))?;
+        assert_eq!(umaai_core::diag::enabled(), diag_before);
+        assert_eq!(rng.next_u64(), expected_rng.next_u64());
+        assert_eq!(done.mean_best_action_idx, 1);
+        assert_eq!(done.output.best_action_idx, 1);
+        let pick = done.risk_pick.expect("零 λ 也应返回可追踪的裁决");
+        assert_eq!(pick.index, 1, "风险裁决使用非连续存活集的原候选下标");
+        assert_eq!(pick.lambda.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(pick.delta, risk_config.delta_floor);
+        let ordered = done.output.ordered_rollouts.expect("有序分数");
+        assert_eq!(ordered.root_seed, seeds.root());
+        assert_eq!(ordered.per_candidate[0], vec![None; 8]);
+        assert_eq!(ordered.per_candidate[2][3], None);
+        assert_eq!(ordered.per_candidate[2][4], Some(98.0));
+        let expected_calls: Vec<_> = (0..3)
+            .flat_map(|idx| (0..8).map(move |slot| (idx, slot)))
+            .map(|(idx, slot)| (idx, seeds.seed_at(slot)))
+            .collect();
+        assert_eq!(*calls.lock().expect("调用记录锁"), expected_calls);
+        let probes = sink.lock().expect("探针锁");
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].sh_rounds, vec![vec![1, 2]]);
+        assert_eq!(probes[0].planned, vec![8, 8, 8]);
+        assert_eq!(probes[0].succeeded, vec![0, 8, 7]);
+        assert_eq!(probes[0].failed, vec![8, 0, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn race_paused_resume_matches_one_shot_with_aligned_failures() -> Result<()> {
+        let _serial = serial();
+        let game = testutil::basic_game()?;
+        let cfg = SearchConfig::default()
+            .with_search_n(128)
+            .with_record_ordered_rollouts(true);
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let search = FlatSearch::<BasicGame>::new(cfg).with_probe(sink.clone());
+        let mut rng = StdRng::seed_from_u64(31);
+        let mut serial_rng = rng.clone();
+        let rollout = |_g: &BasicGame, idx: usize, seed: u64| {
+            if idx == 0 && seed % 8 == 3 {
+                bail!("synthetic rollout failure");
+            }
+            Ok(RolloutOutcome {
+                score: 100.0 + (seed % 1000) as f64 / 10.0,
+                terminal: StubTerminal { seed_low: (seed % 2) as f64 },
+            })
+        };
+        let paused = search.sample_race_first(&game, 3, &mut rng, rollout)?;
+        assert_eq!(paused.first_round().action_results[1].count() as usize, RACE_INIT_N);
+        let a = paused.finish(None)?.output;
+        let b = search
+            .with_parallel(false)
+            .search_indices_with_terminal(&game, 3, &mut serial_rng, rollout)?;
+        assert_eq!(rng.next_u64(), serial_rng.next_u64());
+        assert_eq!(a.best_action_idx, b.best_action_idx);
+        assert_eq!(a.actions, b.actions);
+        for (x, y) in a.action_results.iter().zip(&b.action_results) {
+            assert_eq!(x.count(), y.count());
+            assert_eq!(x.mean().to_bits(), y.mean().to_bits());
+            assert_eq!(x.stdev().to_bits(), y.stdev().to_bits());
+        }
+        for (x, y) in a.terminal_results.iter().zip(&b.terminal_results) {
+            assert_eq!(x.seed_low.count(), y.seed_low.count());
+            assert_eq!(x.seed_low.mean().to_bits(), y.seed_low.mean().to_bits());
+        }
+        let x = a.ordered_rollouts.expect("暂停路径有序分数");
+        let y = b.ordered_rollouts.expect("单次路径有序分数");
+        assert_eq!(x.root_seed, y.root_seed);
+        assert_eq!(x.per_candidate, y.per_candidate);
+        assert_eq!(x.per_candidate[1].len(), 128);
+        let probes = sink.lock().expect("探针锁");
+        assert_eq!(probes.len(), 2);
+        assert_eq!(probes[0].planned, probes[1].planned);
+        assert_eq!(probes[0].planned, vec![128, 128, 128]);
+        assert_eq!(probes[0].succeeded, probes[1].succeeded);
+        assert_eq!(probes[0].failed, probes[1].failed);
+        assert_eq!(probes[0].sh_rounds, probes[1].sh_rounds);
+        Ok(())
+    }
+
+    #[test]
+    fn race_paused_strict_failure_restores_diagnostics_in_both_stages() -> Result<()> {
+        let _serial = serial();
+        let diag_before = umaai_core::diag::enabled();
+        let game = testutil::basic_game()?;
+        let cfg = SearchConfig::default().with_search_n(128);
+        let search = FlatSearch::<BasicGame>::new(cfg).with_strict_rollout(true);
+        for (failed_slot, first_round_fails) in [(0, true), (RACE_INIT_N, false)] {
+            let mut rng = StdRng::seed_from_u64(41);
+            let seeds = RolloutSeeds::from_rng(&mut rng.clone());
+            let primed = search.sample_race_first(&game, 2, &mut rng, |_g, idx, seed| {
+                if idx == 1 && seed == seeds.seed_at(failed_slot) {
+                    bail!("synthetic rollout failure");
+                }
+                Ok(RolloutOutcome {
+                    score: 100.0,
+                    terminal: NoTerminal,
+                })
+            });
+            assert_eq!(umaai_core::diag::enabled(), diag_before);
+            assert_eq!(primed.is_err(), first_round_fails);
+            let err = match primed {
+                Ok(primed) => primed.finish(None).expect_err("续跑时严格报错"),
+                Err(err) => err,
+            };
+            assert!(err.to_string().contains(&format!("候选 1 rollout {failed_slot} 失败")));
+            assert_eq!(umaai_core::diag::enabled(), diag_before);
+        }
+        let search = search.with_strict_rollout(false);
+        let mut rng = StdRng::seed_from_u64(41);
+        let result = search.sample_race_first::<_, NoTerminal>(&game, 2, &mut rng, |_g, _idx, _seed| {
+            bail!("synthetic rollout failure");
+        });
+        assert!(
+            result
+                .err()
+                .expect("全候选失败不可选头名")
+                .to_string()
+                .contains("所有存活候选")
+        );
+        assert_eq!(umaai_core::diag::enabled(), diag_before);
+        Ok(())
     }
 
     /// 层1：索引候选入口——候选不必是 `G::Action`，按 `0..n` 分配与排序，`actions` 即下标
