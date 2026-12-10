@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use umaai::Config;
-use umaai_cli::cli::build_game;
+use umaai_cli::setup::build_game;
 use umasim::game::Game;
 use umasim::game::base::basic::{BasicAction, BasicGame};
 use umasim::search::{FlatSearch, FlatSearchGame, NoTerminal, SearchConfig, SearchOutput, SearchProbe};

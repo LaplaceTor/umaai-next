@@ -588,7 +588,7 @@ impl BaseGame {
     }
 
     /// 使事件生效，并随机决定结果，返回实际生效的效果
-    pub fn apply_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Option<EventChoice> {
+    pub fn apply_base_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Option<EventChoice> {
         self.events.entry(event.id).and_modify(|x| *x += 1).or_insert(1);
         let group = event.choices.get(choice);
         if group.is_none() {
@@ -703,7 +703,7 @@ impl BaseGame {
     /// 结算某个事件选项（数值 + 状态）
     ///
     /// 无随机流：只结算固定值与 [`ExtraStatus::LastTrain`]；`Random` 需随机流，走
-    /// [`Self::apply_event`]，这里记诊断后忽略。
+    /// [`Self::apply_base_event`]，这里记诊断后忽略。
     pub fn apply_event_choice(&mut self, choice: &EventChoice) {
         // 结算叙事：入账摘要与状态增减（词形见 `UmaFlags` 的 `Display`）；皆空不落日志
         // 载荷在宏外构造，须先问开关：静默期零分配、零格式化
@@ -1092,7 +1092,7 @@ mod tests {
             .expect("应存在带选项的友人事件");
         let (before_pt, before_five) = (game.uma.skill_pt, game.uma.five_status);
         let before_count = game.events.get(&friend_event.id).copied().unwrap_or(0);
-        let result = game.apply_event(&friend_event, 0, &mut rand::rng());
+        let result = game.apply_base_event(&friend_event, 0, &mut rand::rng());
         assert_eq!(
             game.events.get(&friend_event.id),
             Some(&(before_count + 1)),

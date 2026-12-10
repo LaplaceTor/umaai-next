@@ -7,10 +7,6 @@ edition.workspace = true
 name = "umaai_cli"
 path = "src/lib.rs"
 
-[[bin]]
-name = "umaai-cli"
-path = "src/main.rs"
-
 [features]
 default = ["color"]
 # 着色门禁：关闭后不编译颜色依赖，呈现件退化为纯文本（剧本仓可 default-features = false 剔除）

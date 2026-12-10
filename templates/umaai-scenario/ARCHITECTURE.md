@@ -16,7 +16,7 @@ scenario-tools ──▶ scenario-sim ─┼─▶ scenario-core ──▶ 引�
 ## 2. 核心数据流
 
 - **离线模拟**：`data/`（`ScenarioData` + `ScenarioConfig`）→ `ScenarioGame`（`Stage` 阶段机驱动）→ `ScenarioView` 只读快照 → `ScenarioTrainer` 决策 → `scenario-sim`（基线裁判 / 批量跑局）/ `scenario-cli`（终端运行与 `manual` 核对面板）/ `scenario-tools`（测卡 / 复盘）。
-- **在线决策**：帧文件解析 → 局面还原 → `Session` 决策循环 → `scenario-cli` 在线外壳或 Web / Android 宿主。
+- **在线决策**：帧文件解析 → 局面还原 → 宿主自建帧驱动决策循环 → `scenario-cli` 在线外壳或 Web / Android 宿主。
 
 ## 3. 各 Crate 与关键落点
 
@@ -36,7 +36,7 @@ scenario-tools ──▶ scenario-sim ─┼─▶ scenario-core ──▶ 引�
 
 ### `crates/scenario-ai`（在线决策 lib，骨架）
 
-- 负责帧段解析、`Session` 接线与决策循环；只出 lib，入口由 `scenario-cli` 或宿主承载。
+- 负责帧段解析与决策循环（宿主自建，引擎只提供 `protocol` 无状态零件）；只出 lib，入口由 `scenario-cli` 或宿主承载。
 
 ### `crates/scenario-cli`（终端入口，bin `scenario`）
 

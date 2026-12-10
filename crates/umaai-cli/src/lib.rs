@@ -8,8 +8,7 @@
 //! - **样例实现**（[`frontend`]）：[`PrintFrontend`] 把引擎事件渲染成人读文本，是
 //!   「一局到底」与「一帧一决策」两条链路的呈现参考。
 //!
-//! 入口层（[`cli`]，参数解析 + 选择器映射 + 运行装配）是**本仓 CLI 自己**的装配点；
-//! 剧本仓自带 bin 做自己的装配，通常只取工具件与样例实现。剧本专属面板（地域 /
+//! 本 crate **不带 bin**：装配与参数解析归剧本仓自己的入口层；剧本专属面板（地域 /
 //! 诀窍 / 泡汤等）不进本 crate，由剧本仓用 [`render`] 的原语自己拼。
 //!
 //! **稳定性**：本 crate 的 pub API 不承诺稳定，外部（剧本仓）按 git `rev` 钉住使用。
@@ -17,9 +16,10 @@
 //! [`PrintFrontend`]: frontend::PrintFrontend
 #![warn(missing_docs)]
 
-pub mod cli;
 pub mod frontend;
+pub mod logging;
 pub mod render;
+pub mod setup;
 
 #[cfg(test)]
 mod testdata;

@@ -15,7 +15,7 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 use serde::{Deserialize, Serialize};
 use umaai::Config;
-use umaai_cli::cli::build_game;
+use umaai_cli::setup::build_game;
 use umaai_core::gamedata::EventChoice;
 use umasim::game::Game;
 use umasim::game::Trainer;

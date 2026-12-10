@@ -1,7 +1,7 @@
 //! 呈现样例：把引擎事件渲染成人读文本
 //!
-//! [`PrintFrontend`] 是「一局到底」（[`umaai::Runner`]）的呈现参考，也可直接喂给
-//! 帧驱动会话（[`umaai::Session`]）——两者都只经 [`Frontend`] 回调出数据。
+//! [`PrintFrontend`] 是「一局到底」（[`umaai::Runner`]）的呈现参考；宿主自建的
+//! 帧驱动循环同样只经 [`Frontend`] 回调出数据。
 //!
 //! 三条纪律：
 //!

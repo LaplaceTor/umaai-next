@@ -13,7 +13,6 @@ pub mod decision;
 pub mod frontend;
 pub mod protocol;
 pub mod runner;
-pub mod session;
 
 pub use config::Config;
 pub use decision::{Candidate, DecisionRecord, DecisionSource};
@@ -25,4 +24,3 @@ pub use protocol::{
     RawFrame, StoryStatus, parse_base_status, plugin_dir,
 };
 pub use runner::{Runner, Summary};
-pub use session::{FinalFrameOutcome, FrameRoute, RunStop, Session, SessionSummary, StepOutcome};

@@ -23,7 +23,7 @@
 //!
 //! **特性 `file-channel`（默认开）**：只有目录监听与稳定读（`FileChannel`）需要文件系统通知依赖；
 //! 帧的形态（[`FrameKind`] / [`RawFrame`] / [`ChannelNote`] / [`plugin_dir`] 与文件名常量）常驻。
-//! 下游自己喂帧时可关闭该特性，把 [`RawFrame`] 直接交给 `Session::step`。
+//! 下游自己喂帧时可关闭该特性，把 [`RawFrame`] 直接交给宿主自建的帧循环。
 
 use std::path::{Path, PathBuf};
 

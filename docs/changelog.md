@@ -3,6 +3,7 @@
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
 ## 2026-12-10
+- U8a 引擎精简：删除 `umaai::Session`（358 行）与 `session_basic` 测试；`umaai-cli` 去 bin（`main.rs` / `cli.rs` 删除，日志器迁 `logging.rs`、基础局装配迁 `setup.rs`）；`BaseGame::apply_event` 更名 `apply_base_event`（模板与剧本各 1 处调用同步）；deslop 56 → 54
 - 新增 `umaai_core::race_grades`：`merge_by_aptitude` / `enabled_combinations` 从剧本仓 `game/race_table.rs` 整段平移（含 5 条单测），剧本仓删除原实现
 - 新增 `umaai_core::stats::tolerance_allow`：均值漂移容差 = 合并标准误 × σ 与相对容差取大；剧本基线裁判改调
 - `umaai::decision::Candidate` 增可选 `index` / `paired_se` / `eliminated`（serde 缺省跳过，旧 JSON 逐字节不变），并导出 `decision::weighted_baseline` 供剧本复用

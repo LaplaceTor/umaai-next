@@ -480,7 +480,7 @@ impl Game for BasicGame {
 
     /// 使事件生效（无选项）。修改羁绊和特殊事件的部分需要在当前类型里完成
     fn apply_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Result<()> {
-        let result = self.base.apply_event(event, choice, rng);
+        let result = self.base.apply_base_event(event, choice, rng);
         // 状态位结算归具体 `Game`（底座只算数值）；引擎自带实现在这里补齐
         if let Some(result) = &result {
             self.uma.update_flags(result);

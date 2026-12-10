@@ -820,7 +820,7 @@ fn bad_arg(err: impl std::fmt::Display) -> anyhow::Error {
 /// 覆盖层目录取 `umaai-cli` 的约定值（当前目录）；要注入别的目录用
 /// [`run_from_args_with_host_dir`]。
 pub fn run_from_args(argv: &[String], out: &mut dyn Write) -> Result<()> {
-    run_from_args_with_host_dir(argv, out, Path::new(umaai_cli::cli::CONFIG_DIR))
+    run_from_args_with_host_dir(argv, out, Path::new(umaai_cli::setup::CONFIG_DIR))
 }
 
 /// 入口（**宿主目录可注入**）：配置覆盖层取 `host_dir` 下的同名文件

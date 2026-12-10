@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use umaai::Config;
 use umaai::runner::{Runner, Summary};
-use umaai_cli::cli::{build_game, build_trainer};
+use umaai_cli::setup::{build_game, build_trainer};
 use umaai_core::stats;
 
 use crate::setup::NullFrontend;

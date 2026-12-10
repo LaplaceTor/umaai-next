@@ -18,7 +18,6 @@
 - **非卡人头帧羁绊还原**：`friendship_noncard_yayoi/reporter` 接线（待有真实非卡人头羁绊需求时）。
 - **RNG 长期演进**：`rand 0.9.5` 升级 `0.10` 的 `StdRng` 去 `Clone` 障碍，长期可评估迁往可 `Copy` 的自有 RNG 或 `Xoshiro256PlusPlus`。
 - **支援卡固有类型 20（`120`）加成上下界核对**：`support_card.rs` 当前写 `(*count).max(2)`（至少 +2），待与 `cardDB.json` 摘要「最多 +2」（`min(2)`）及真机实测核对。
-- **`BaseGame::apply_event` 底座重命名**：避免与 `Game::apply_event` 契约方法同名，消除 `Deref` 解析歧义风险。
 
 ## 3. 搜索、呈现与平台扩展
 
