@@ -28,9 +28,8 @@
 - **在线记录落盘**：CSV / 归档 / 趋势图列契约（待复盘工具或在线运行消费者定形）。
 - **CI 与模板细节收口**：`ci.yml` 补跑 `umaai-update --no-default-features` 测试；模板 `ScenarioGame::train_level` 改为按训练表实际行数夹取（替代 `.clamp(1, 5)`）；清理 `umasim::search` 残留的外挂 CRN 旧注释与禁用别名注释。
 
-## 4. 工具与生态（`umaai-tools`）
+## 4. 工具与生态
 
-- **基线 `meta.data_schema_version` 校验**：在基线判定或工具入口接入检测，数据更新后提示基线可能过期。
-- **`deck` 逐类型扫描槽位选择口径**：某类型在参考卡组占 ≥2 槽时，确认默认取首个槽位是否需支持全槽位扫描。
+- **基线 `meta.data_schema_version` 校验**：在 `umaai-tests::baseline` 判定接入检测，数据更新后提示基线可能过期。
 - **`presets.decks` 具名卡组预设**：待剧本仓跑出可信榜单后按需补充。
 - **算法探索 workbench 与 `umaai-rs-ref`**：确定独立 workbench 对接方式及只读参考树 `umaai-rs-ref` 冻结策略。

@@ -16,5 +16,5 @@ umaai.workspace = true
 umaai-cli.workspace = true
 anyhow.workspace = true
 rand.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-umaai-tools.workspace = true

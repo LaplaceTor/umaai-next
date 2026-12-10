@@ -1,17 +1,17 @@
 # 架构概览（ARCHITECTURE）
 
-本仓是 `umaai-next` 通用育成模拟与 AI 决策引擎的 7 crate Rust workspace；`templates/umaai-scenario/` 为独立剧本仓模板（根 workspace `exclude`）。领域术语见 [GLOSSARY.md](GLOSSARY.md)，机制规则见 [docs/mechanism.md](docs/mechanism.md)，剧本接入规范见 [docs/scenario/README.md](docs/scenario/README.md)。
+本仓是 `umaai-next` 通用育成模拟与 AI 决策引擎的 6 crate Rust workspace；`templates/umaai-scenario/` 为独立剧本仓模板（根 workspace `exclude`）。领域术语见 [GLOSSARY.md](GLOSSARY.md)，机制规则见 [docs/mechanism.md](docs/mechanism.md)，剧本接入规范见 [docs/scenario/README.md](docs/scenario/README.md)。
 
 ## 1. Crate 拓扑与依赖边界
 
 ```text
-umaai-tests ──▶ umaai-tools ──▶ umaai-cli ──▶ umaai ──▶ umasim ──▶ umaai-core
+umaai-tests ──▶ umaai-cli ──▶ umaai ──▶ umasim ──▶ umaai-core
 
 umaai-update（零引擎依赖，独立于上述依赖链）
 ```
 
 - **单向依赖，禁止反向依赖**：底层 crate 不得依赖上层 crate；剧本仓只依赖引擎稳定面（`umaai-core` / `umasim` / `umaai`），本仓不反向依赖任何剧本仓。
-- **层界门槛**：进 `umaai-core` 须满足「**跨算法复用且与游戏、算法无关**」（零重依赖）；领域类型、契约与纯计算算法归 `umasim`；运行编排、配置与协议归 `umaai`；终端呈现只在 `umaai-cli`；`umaai-tools` / `umaai-tests` 属主线样例面（`publish = false`，pub 面不承诺稳定）。
+- **层界门槛**：进 `umaai-core` 须满足「**跨算法复用且与游戏、算法无关**」（零重依赖）；领域类型、契约与纯计算算法归 `umasim`；运行编排、配置与协议归 `umaai`；终端呈现只在 `umaai-cli`；`umaai-tests` 属主线样例面（`publish = false`，pub 面不承诺稳定）。
 - **类型与 trait 落位**：类型在 `umaai-core`、trait 在 `umasim` 时，trait `impl` 写在 `umasim` 一侧。
 
 ## 2. Feature 剪裁矩阵
@@ -20,7 +20,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 |---|---|---|---|
 | `umaai-core` | `diag` | 无（编译期裁剪） | `diag!` 诊断宏编译为空操作 |
 | `umasim` | `parallel` | `rayon` | 批量 rollout 退化为串行执行 |
-| `umaai` | `file-channel` / `parallel` | `notify`（`parallel` 透传自 `umasim`） | 关 `file-channel` 无文件监听（仅 `Session::step`）；关 `parallel` 退化为串行 |
+| `umaai` | `file-channel` / `parallel` | `notify`（`parallel` 透传自 `umasim`） | 关 `file-channel` 无文件监听（仅接受宿主自喂帧）；关 `parallel` 退化为串行 |
 | `umaai-cli` | `color` | `colored` | 终端呈现退化为纯文本 |
 | `umaai-update` | `http` | `ureq`（`rustls`） | 关闭后由宿主自备 `Transport` 实现 |
 
@@ -30,8 +30,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 - **`crates/umasim`**：`game/`（`Game` / `Person` / `ActionEnum` / `TrainingValueSource` / `Trainer` 契约、`StageId`、`Uma`、`SupportCard`、`InheritInfo`）与 `game/base/`（`BaseGame`、`BasePerson`、`BaseAction`、`BasicGame`、`BasicStage`）；`search/`（`FlatSearch`、`FlatSearchGame`、`SearchConfig`、`ActionResult`、`SearchOutput`、`TerminalRecord`）；`trainer/`（参考训练员）。
 - **`crates/umaai`**：`config/`（`Config` 与 `OverlayConfig` 覆盖层）、`runner.rs`、`frontend.rs`、`decision.rs`、`protocol/`（通用段 / 事件段 / 终局帧 / `channel` 帧通道）。
 - **`crates/umaai-cli`**：`frontend.rs`（`PrintFrontend`）、`logging.rs`（`StderrLogger`）、`setup.rs`（基础局装配）、`render/`（`term` / `style` / `explain` / `panel` / `table`）；无 bin。
-- **`crates/umaai-tools`**：`batch.rs`、`probe.rs`、`baseline.rs`、`compare.rs`、`deck.rs`、`arms.rs`、`cardtest.rs`、`report.rs`、`setup.rs`、`cli.rs`、`bin/umaai-tools.rs`（单 bin 多子命令）。
-- **`crates/umaai-tests`**：`lib.rs`（`Checker` 与 `testing` 夹具）、`baselines/*.json`（L4 基线）、`tests/`（端到端与基线回归）。
+- **`crates/umaai-tests`**：`lib.rs`（`Checker` 与 `testing` 夹具）、`baseline.rs`（基线模型 / 跑法 / 比对 / 读写）、`baselines/*.json`（L4 基线）、`tests/`（端到端与基线回归）。
 - **`crates/umaai-update`**：`channel.rs`、`manifest.rs`、`transport.rs`、`updater.rs`、`hash.rs`、`error.rs`、`testing.rs`（`TestTransport`）。
 
 ## 4. 架构硬约束

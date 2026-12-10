@@ -2,7 +2,7 @@
 //!
 //! 一基线一 JSON：`input`（**冻结的自持输入**，不读配置层，故宿主覆盖层不会污染基线）
 //! 与 `expect`（逐项期望值 + 容差）分离，`meta` 记生成元信息。判定壳在
-//! `umaai-tests/tests/baseline.rs`，重录走 `umaai-tools baseline --update`。
+//! `umaai-tests/tests/baseline.rs`，重录设 `UPDATE_BASELINES=1` 跑该测试。
 //!
 //! 基线守的是**模拟数值位移**（终局评分 / 五维 / 搜索分布）：同种子整局结果与搜索分布
 //! 每变动一次整份位移，就靠这里逐项比对。编排与呈现不在此守门（各有端到端用例）。
@@ -12,18 +12,24 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use umaai_core::Data;
 use umaai_core::data::manifest::SCHEMA_VERSION as DATA_SCHEMA_VERSION;
-use umasim::game::base::basic::BasicGame;
-use umasim::game::{Game, InheritInfo};
-use umasim::search::{SearchConfig, SearchScheme, TurnTraceBase};
-
-use crate::setup;
+use umaai_core::gamedata::EventChoice;
+use umasim::game::base::basic::{BasicAction, BasicGame};
+use umasim::game::base::stage::BasicStage;
+use umasim::game::{Game, InheritInfo, Trainer};
+use umasim::search::{
+    FlatSearch, FlatSearchGame, NoTerminal, SearchConfig, SearchOutput, SearchProbe, SearchScheme, TurnTraceBase,
+};
+use umasim::trainer::RandomTrainer;
 
 /// 基线文件格式版本（结构变动即 +1，旧文件按版本拒绝）
 pub const SCHEMA_VERSION: u32 = 1;
@@ -81,6 +87,55 @@ pub struct Input {
     /// 搜索参数（仅 `search_root` / `turn_trace` 用；缺省即报错）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchConfig>,
+}
+
+/// 推进阶段允许的最大步数（首回合的训练决策点远小于该值）
+const MAX_ADVANCE: usize = 16;
+
+/// 只用于推进阶段的确定性训练员：动作与事件选项都取第 0 个候选
+struct FirstActionTrainer;
+
+impl Trainer<BasicGame> for FirstActionTrainer {
+    fn select_action(&self, _game: &BasicGame, _actions: &[BasicAction], _rng: &mut StdRng) -> Result<usize> {
+        Ok(0)
+    }
+
+    fn select_choice(&self, _game: &BasicGame, _choices: &[Vec<EventChoice>], _rng: &mut StdRng) -> Result<usize> {
+        Ok(0)
+    }
+}
+
+/// 把局面推进到指定回合的训练决策点，返回该局面与候选动作
+fn decision_root_at(mut game: BasicGame, seed: u64, target: i32) -> Result<(BasicGame, Vec<BasicAction>)> {
+    ensure!(target >= 0, "探测回合坐标不得为负: {target}");
+    let mut rng = StdRng::seed_from_u64(seed);
+    let trainer = FirstActionTrainer;
+    for _ in 0..max_advance(target) {
+        if game.turn() == target && game.stage == BasicStage::Train {
+            let actions = game.list_actions()?;
+            return Ok((game, actions));
+        }
+        if game.turn() > target {
+            bail!("推进到回合 {target} 的训练决策点之前对局已结束");
+        }
+        game.run_stage(&trainer, &mut rng)?;
+        if !game.next() {
+            bail!("推进到回合 {target} 的训练决策点之前对局已结束");
+        }
+    }
+    bail!("推进到回合 {target} 的训练决策点超过 {MAX_ADVANCE} 步仍未抵达")
+}
+
+/// 推进到目标回合所需的最大步数（每回合至多 6 个阶段）
+fn max_advance(target: i32) -> usize {
+    (usize::try_from(target).unwrap_or(0) + 1) * 6 + MAX_ADVANCE
+}
+
+/// 用契约参考训练员的随机流推进一局到底（基线用例用）
+fn run_full(mut game: BasicGame, seed: u64) -> Result<BasicGame> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    game.run_full_game(&RandomTrainer, &mut rng)?;
+    Ok(game)
 }
 
 /// 缺省局数
@@ -291,7 +346,7 @@ pub fn run_case(case: &Case) -> Result<Facts> {
 
 /// 整局：跑满一局并取终局事实
 fn full_run(input: &Input) -> Result<Facts> {
-    let game = setup::run_full(input.newgame()?, input.seed)?;
+    let game = run_full(input.newgame()?, input.seed)?;
     final_facts(&game)
 }
 
@@ -299,7 +354,7 @@ fn full_run(input: &Input) -> Result<Facts> {
 fn seed_sweep(input: &Input) -> Result<Facts> {
     let mut scores = Vec::with_capacity(input.runs as usize);
     for i in 0..input.runs {
-        let game = setup::run_full(input.newgame()?, input.seed + u64::from(i))?;
+        let game = run_full(input.newgame()?, input.seed + u64::from(i))?;
         scores.push(game.uma().calc_score()?);
     }
     let sum: i64 = scores.iter().map(|s| i64::from(*s)).sum();
@@ -313,12 +368,75 @@ fn seed_sweep(input: &Input) -> Result<Facts> {
     ]))
 }
 
+/// 一次固定根搜索的观测结果
+struct ProbeReport {
+    /// 根局面回合（0 基）
+    turn: usize,
+    /// 根局面的阶段键
+    stage_key: u64,
+    /// 进入搜索的候选数
+    candidates: usize,
+    /// 每候选计划的 rollout 次数
+    planned: Vec<usize>,
+    /// 每候选成功的 rollout 次数
+    succeeded: Vec<usize>,
+    /// 加权均值口径下的中选下标
+    best_idx: usize,
+    /// 中选动作的展示文本
+    best_action: String,
+    /// 各候选均分（下标与候选对齐）
+    means: Vec<f64>,
+    /// 根局面的真实评分（不乘 PT 偏好折算率）
+    root_score: f64,
+}
+
+/// 在给定局面上跑一次搜索并取观测（基线用例复用）
+fn run_search(game: &BasicGame, actions: &[BasicAction], search_cfg: &SearchConfig, seed: u64) -> Result<ProbeReport> {
+    let root_score = game.search_score(search_cfg.pt_favor_rate)?;
+    let (out, probe) = run_search_raw(game, actions, search_cfg, seed)?;
+    Ok(report_from(&probe, &out, root_score))
+}
+
+/// 在给定局面上跑一次搜索，返回原始输出与成本探针（逐回合观测复用）
+fn run_search_raw(
+    game: &BasicGame,
+    actions: &[BasicAction],
+    search_cfg: &SearchConfig,
+    seed: u64,
+) -> Result<(SearchOutput<BasicAction>, SearchProbe)> {
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let mut rng = StdRng::seed_from_u64(seed);
+    let search = FlatSearch::<BasicGame>::new(search_cfg.clone()).with_probe(sink.clone());
+    let out = search.search(game, actions, &mut rng, |_| NoTerminal)?;
+
+    let probe = {
+        let mut probes = sink.lock().map_err(|err| anyhow!("探针锁中毒: {err}"))?;
+        probes.pop().ok_or_else(|| anyhow!("内核未记录成本探针"))?
+    };
+    Ok((out, probe))
+}
+
+/// 把内核探针与搜索结果拼成观测记录
+fn report_from(probe: &SearchProbe, out: &SearchOutput<BasicAction>, root_score: f64) -> ProbeReport {
+    ProbeReport {
+        turn: probe.turn,
+        stage_key: probe.stage_key,
+        candidates: probe.candidates,
+        planned: probe.planned.clone(),
+        succeeded: probe.succeeded.clone(),
+        best_idx: out.best_action_idx,
+        best_action: out.best_action().to_string(),
+        means: out.action_results.iter().map(|r| r.mean()).collect(),
+        root_score,
+    }
+}
+
 /// 固定根搜索：候选预算与均分
 fn search_root(input: &Input) -> Result<Facts> {
     let search = input.search_config("search_root")?;
     let target = i32::try_from(input.root_turn_or_zero()).context("search_root 的回合坐标超出 i32 范围")?;
-    let (game, actions) = setup::decision_root_at(input.newgame()?, input.seed, target)?;
-    let rep = crate::probe::run_search(&game, &actions, search, input.seed)?;
+    let (game, actions) = decision_root_at(input.newgame()?, input.seed, target)?;
+    let rep = run_search(&game, &actions, search, input.seed)?;
     Ok(BTreeMap::from([
         ("turn".to_string(), json!(rep.turn)),
         ("stage_key".to_string(), json!(rep.stage_key)),
@@ -342,8 +460,8 @@ fn turn_trace(input: &Input) -> Result<Facts> {
     let mut rows = Vec::with_capacity(turns.len());
     for &target in turns {
         let target = i32::try_from(target).context("turn_trace 的回合坐标超出 i32 范围")?;
-        let (game, actions) = setup::decision_root_at(input.newgame()?, input.seed, target)?;
-        let (out, probe) = crate::probe::run_search_raw(&game, &actions, search, input.seed)?;
+        let (game, actions) = decision_root_at(input.newgame()?, input.seed, target)?;
+        let (out, probe) = run_search_raw(&game, &actions, search, input.seed)?;
         rows.push(TurnTraceBase::from_search(input.seed, "train", &probe, &out));
     }
     Ok(trace_facts(&rows))

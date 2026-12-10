@@ -36,5 +36,5 @@
 | 冒烟 | 固定种子跑满回合、两次逐位一致 | `Result` / 非零退出 |
 | 基线 | 一基线一 JSON（`input` 自持、`expect` 逐项容差、`meta` 不含路径） | 自动比对，失败返回 `Err` |
 
-- 重录命令：`<cargo ... baseline --update>`
+- 重录命令：`UPDATE_BASELINES=1 cargo test -p <scenario>-tests --test baseline --release`
 - 数值占位替换后必须重录，并在 [`changelog.md`](changelog.md) 记影响面。

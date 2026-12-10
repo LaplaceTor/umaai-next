@@ -1,7 +1,7 @@
 # 引擎契约变更红线（稳定面）
 
 > 本文面向引擎维护者，定义修改稳定面（`umaai-core` / `umasim` / `umaai` pub 面）时的向后兼容与钩子准入红线。
-> `umaai-cli` / `umaai-tools` / `umaai-tests` 属主线样例面，pub 面不承诺稳定。
+> `umaai-cli` / `umaai-tests` 属主线样例面，pub 面不承诺稳定。
 
 ## 1. 核心契约变更红线
 

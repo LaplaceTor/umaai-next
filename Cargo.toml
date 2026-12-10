@@ -5,11 +5,10 @@ members = [
     "crates/umasim",
     "crates/umaai",
     "crates/umaai-cli",
-    "crates/umaai-tools",
     "crates/umaai-tests",
     "crates/umaai-update",
 ]
-# 空剧本仓模板不进 workspace（验收条款「workspace 仅含 7 个 crate」）；
+# 空剧本仓模板不进 workspace（验收条款「workspace 仅含 6 个 crate」）；
 # 它是独立 workspace，用 `cargo check --manifest-path templates/umaai-scenario/Cargo.toml --workspace` 单独守门
 exclude = ["templates"]
 
@@ -19,12 +18,11 @@ edition = "2024"
 
 [workspace.dependencies]
 # 内部 crate —— 单向依赖：cli → umaai → umasim → umaai-core；
-# 样例面 tools / tests 依赖引擎并复用 cli 的装配与呈现件（tests → tools 用于基线判定）
+# 样例面 tests 依赖引擎并复用 cli 的装配与呈现件
 umaai-core = { path = "crates/umaai-core" }
 umasim = { path = "crates/umasim" }
 umaai = { path = "crates/umaai" }
 umaai-cli = { path = "crates/umaai-cli" }
-umaai-tools = { path = "crates/umaai-tools" }
 # 分发客户端公共库：**不在引擎依赖链上**（引擎与剧本都不依赖它），宿主入口按需引用
 umaai-update = { path = "crates/umaai-update" }
 
@@ -36,7 +34,6 @@ console = "0.16.4"
 enum-iterator = "2.3.0"
 hashbrown = { version = "0.17.1", features = ["serde"] }
 int-enum = "1.2.0"
-lexopt = "0.3.2"
 log = { version = "0.4.34", features = ["std"] }
 notify = "8.2.0"
 rand = { version = "0.9.5", features = ["serde", "std_rng"] }

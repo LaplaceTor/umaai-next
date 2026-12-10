@@ -1,12 +1,12 @@
 //! L4 baseline：逐份比对基线文件与实测
 //!
-//! 判定壳只做「发现文件 → 跑 → 比对 → 聚合」，模型 / 跑法 / 读写在 `umaai-tools::baseline`；
+//! 判定壳只做「发现文件 → 跑 → 比对 → 聚合」，模型 / 跑法 / 读写在 `umaai_tests::baseline`；
 //! 失败经 `Checker` 聚合并返回 `Err`（自动判定，不用 `assert`）。
 //!
 //! 重录（跑法不变，只刷新期望值与元信息）：
 //!
 //! ```text
-//! cargo run --release -p umaai-tools --bin umaai-tools -- baseline --update
+//! UPDATE_BASELINES=1 cargo test -p umaai-tests --test baseline --release
 //! ```
 //!
 //! 基线守的是**模拟数值位移**：任何改动让同种子整局数值或搜索分布位移，本用例即变红，
@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use umaai_core::Data;
 use umaai_core::testing::workspace_root;
 use umaai_tests::Checker;
-use umaai_tools::baseline::{self, Expect};
+use umaai_tests::baseline::{self, Expect};
 
 /// 基线目录（相对 workspace 根）
 const DIR: &str = "crates/umaai-tests/baselines";
@@ -31,6 +31,18 @@ fn baseline_matches_recorded() -> Result<()> {
     Data::init(root.join(DATA_DIR)).context("载入数据根失败")?;
     let dir = root.join(DIR);
     let files = baseline::list_cases(&dir).context("基线目录不可用")?;
+
+    // 重录门控：只刷新期望值与元信息，不做判定（由 changelog 记一行后手动触发）
+    if std::env::var_os("UPDATE_BASELINES").is_some() {
+        let mut updated = 0usize;
+        for path in &files {
+            let case = baseline::load_case(path)?;
+            baseline::save_case(path, &baseline::record(&case)?)?;
+            updated += 1;
+        }
+        println!("UPDATE_BASELINES：已重录 {updated} 份基线");
+        return Ok(());
+    }
 
     let mut checker = Checker::new("baseline 基线判定");
     let mut drift_guard = false;

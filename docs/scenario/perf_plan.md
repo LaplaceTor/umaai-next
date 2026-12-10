@@ -54,8 +54,7 @@
 
 - **pprof 的正确用法**：先由 pprof 找候选函数，再用 microbench 测绝对 ns 与占比；判定收益以专用测试为准。
 - **探针依赖归位**：pprof / 微基准依赖只在剧本仓 `sim` / `tools` 且特性门控，不进 `core`，不进下游依赖链。
-- 引擎侧已有 `umaai-tools probe`（基础局）与搜索探针接口；剧本仓的固定根探针复用同一套
-  `SearchProbe` / `FlatSearch`，不另写一套统计。
+- 引擎侧保留搜索探针接口 `SearchProbe` / `FlatSearch`（原 `umaai-tools probe` 已随 tools 移除，基础局探针由验证用例或宿主自建）；剧本仓的固定根探针复用同一套接口，不另写一套统计。
 
 ## 4. 测量协议
 

@@ -7,12 +7,11 @@
 | 文档 | 职责 | 触发条件（何时读/改） |
 |---|---|---|
 | [`../README.md`](../README.md) | 人类入门门面：项目简介、构建与常用命令 | 初次了解或查看入门命令时 |
-| [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | 7-crate 拓扑、层界门槛、feature 矩阵、随机流三轴与代码落点 | 新增模块、调整依赖或定位代码时 |
+| [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | 6-crate 拓扑、层界门槛、feature 矩阵、随机流三轴与代码落点 | 新增模块、调整依赖或定位代码时 |
 | [`../GLOSSARY.md`](../GLOSSARY.md) | 引擎领域标准术语与禁用别名（单一事实源） | 核对或新增领域概念、命名时 |
 | [`mechanism.md`](mechanism.md) | 通用游戏机制口径、数据编码约定、模拟简化与真机差异 | 核对或修改通用规则与数据口径时 |
 | [`support_card_unique_effect.md`](support_card_unique_effect.md) | 支援卡固有效果编号映射规则、已实现口径与未实现清单 | 核对或新增支援卡固有效果时 |
 | [`tests_overview.md`](tests_overview.md) | L1–L4 测试分层、降级矩阵、模板守门与基线重录口径 | 增删测试、重录基线或排查验收时 |
-| [`tools_deck.md`](tools_deck.md) | 组卡 / 测卡工具（`deck` / `cardtest`）口径、流水线与统计纪律 | 使用或修改组卡/测卡工具时 |
 | [`update.md`](update.md) | 分发更新库（`umaai-update`）协议、安装口径与待接入口设计 | 维护更新库或对接 CLI/自更新/发布侧时 |
 | [`todo.md`](todo.md) | 跨阶段收拢的未闭环活跃待办清单 | 认领待办或规划下一轮开发时 |
 | [`changelog.md`](changelog.md) | 按日期倒序的任务变更历史记录（最新在前，便于回顾） | 完成任务/阶段提交或追溯历史改动时 |

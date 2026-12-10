@@ -11,6 +11,8 @@
 
 use anyhow::{Result, bail};
 
+pub mod baseline;
+
 /// 集成测试检查器：逐条打印结果并聚合失败项
 ///
 /// 用法：`let mut c = Checker::new("标题"); c.check(cond, "说明"); c.finish()?;`

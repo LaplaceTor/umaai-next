@@ -3,6 +3,8 @@
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
 ## 2026-12-10
+- 移除 `umaai-tools`（bench / probe / compare / deck / cardtest 样例面）：删 crate 本体与 `tools_smoke`、workspace 成员、`lexopt` 依赖；跑局装配主路径不受影响
+- baseline 判定核从 `umaai-tools` 迁入 `umaai-tests::baseline`（模型 / 跑法 / 比对 / 读写 + 决策点推进与搜索探针辅助）；重录改 `UPDATE_BASELINES=1 cargo test -p umaai-tests --test baseline` 门控；`umaai-tools` 删除 baseline 模块与子命令，`tools_smoke` 相应收敛
 - U8a 引擎精简：删除 `umaai::Session`（358 行）与 `session_basic` 测试；`umaai-cli` 去 bin（`main.rs` / `cli.rs` 删除，日志器迁 `logging.rs`、基础局装配迁 `setup.rs`）；`BaseGame::apply_event` 更名 `apply_base_event`（模板与剧本各 1 处调用同步）；deslop 56 → 54
 - 新增 `umaai_core::race_grades`：`merge_by_aptitude` / `enabled_combinations` 从剧本仓 `game/race_table.rs` 整段平移（含 5 条单测），剧本仓删除原实现
 - 新增 `umaai_core::stats::tolerance_allow`：均值漂移容差 = 合并标准误 × σ 与相对容差取大；剧本基线裁判改调

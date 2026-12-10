@@ -8,10 +8,10 @@
 |---|---|---|
 | L1 单元 | 各 crate `src/` 内联 `#[cfg(test)]` | `assert` |
 | L2 模块集成 | `umaai-core/tests/data_load.rs`、`umaai/tests/{channel,config,protocol,runner}.rs`、`umaai-update/tests/update_flow.rs` | `print` + `Checker`/`Checks`（返回 `Result`） |
-| L3 跨 crate 端到端 | `umaai-tests/tests/{basic_game,cli_smoke,rule_streams,runner_basic,search_smoke,session_basic,smoke,status_score,tools_smoke}.rs` | `print` + `Checker`（返回 `Result`） |
+| L3 跨 crate 端到端 | `umaai-tests/tests/{basic_game,rule_streams,runner_basic,search_smoke,smoke,status_score}.rs` | `print` + `Checker`（返回 `Result`） |
 | L4 baseline | `umaai-tests/tests/baseline.rs` + `umaai-tests/baselines/*.json` | 逐项容差比对（返回 `Err`） |
 
-- **只含内联单测的 crate**：`umasim`（另含 1 条 `` `ignore` `` doctest）、`umaai-cli`、`umaai-tools`（工具端到端统一放 `umaai-tests/tests/tools_smoke.rs`）。
+- **只含内联单测的 crate**：`umasim`（另含 1 条 `` `ignore` `` doctest）、`umaai-cli`。
 - **配置与数据约定**：默认层 `<数据根>/ai_config.toml`，覆盖层 `<宿主目录>/ai_config.toml`（宿主目录由入口注入，运行目录不得残留覆盖层污染）；`DataSource` 同时覆盖 `DirSource` 与 `MemorySource`。
 - **搜索夹具根**：搜索相关用例的根局面必须经真实 `run_stage` 推进到 `Distribute` 之后的首个训练决策点（生产搜索的调用点）；直接拿回合 0 的 `Begin` 局面 rollout 属非法搜索根。
 
@@ -39,6 +39,6 @@ cargo test --manifest-path templates/umaai-scenario/Cargo.toml --workspace --rel
 
 ## 3. L4 基线重录与反自证
 
-- **重录命令**：`cargo run --release -p umaai-tools --bin umaai-tools -- baseline --update`（单跑校验去掉 `--update`，可用 `--only <基线名>` 收窄）。
-- **一基线一 JSON**：`input` 自持（不读配置层）、`expect` 逐项（裸值精确 / `{value, tol}` 带容差）、`meta` 记版本与日期**不含路径**；`baseline.rs` 内置反自证守门（改动任一期望即红）。
+- **重录命令**：`UPDATE_BASELINES=1 cargo test -p umaai-tests --test baseline --release`（常规判定直接跑同一测试，A 档之外由 `tier_of` 过滤）。
+- **一基线一 JSON**：`input` 自持（不读配置层）、`expect` 逐项（裸值精确 / `{value, tol}` 带容差）、`meta` 记版本与日期**不含路径**；模型与跑法在 `umaai-tests/src/baseline.rs`，判定壳内置反自证守门（改动任一期望即红）。
 - 默认行为不等价的改动重录基线后，须在 [`changelog.md`](changelog.md) 记录原因与影响面。
