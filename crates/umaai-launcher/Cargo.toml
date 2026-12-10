@@ -1,0 +1,15 @@
+# 发布启动器（通用）：菜单 / 子进程装配 / 通道只读体检 / 数据与程序更新
+#
+# 交互选择用 inquire（非 TTY 调用有编号输入兜底）；**不依赖任何引擎模拟/搜索 crate**，
+# 剧本常量全部经 `LauncherConfig` 编译期注入（`run(&CONFIG)`）。
+[package]
+name = "umaai-launcher"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+inquire.workspace = true
+umaai-update.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true

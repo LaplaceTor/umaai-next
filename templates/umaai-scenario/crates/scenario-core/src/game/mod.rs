@@ -116,7 +116,7 @@ impl ScenarioGame {
     /// 训练结算（模板版：按剧本资产里的表入账 + 设施计数；失败判定 / 羁绊 / hint 留给剧本作者）
     pub(crate) fn do_train(&mut self, train: usize, _rng: &mut impl Rng) -> Result<()> {
         let table = self.training_basic_table();
-        let level = self.train_level(train).clamp(1, 5) - 1;
+        let level = self.train_level(train) - 1;
         // 模板表档位可少于 5：等级超出即取末档（真实剧本给满 5 档）
         let row = table
             .get(train)

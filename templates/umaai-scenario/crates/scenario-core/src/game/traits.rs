@@ -142,7 +142,9 @@ impl Game for ScenarioGame {
     }
 
     fn train_level(&self, train: usize) -> usize {
-        (self.base.train_level_count[train] as usize / 4 + 1).clamp(1, 5)
+        // 上限取该训练位的等级行数（模板表档位可能少于 5），不是固定 5
+        let levels = self.training_basic_table().get(train).map_or(1, Vec::len).max(1);
+        (self.base.train_level_count[train] as usize / 4 + 1).clamp(1, levels)
     }
 
     fn uma(&self) -> &Uma {

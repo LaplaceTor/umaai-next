@@ -39,7 +39,7 @@ impl SearchScheme {
 /// 搜索配置
 ///
 /// 字段分三类：预算（`search_n` / `max_depth` / `group_size`）、评分口径
-/// （`radical_factor_max` / `pt_favor_rate`）、机制开关（UCB / 外挂 CRN / 有序原始分）。
+/// （`radical_factor_max` / `pt_favor_rate`）、机制开关（UCB / 记录有序原始分）。
 ///
 /// 作为配置 DTO 时**不给字段默认值**：配置文件的缺字段必须报错，避免「代码缺省 /
 /// 文件缺省」两份真相；[`Default`] 只服务不读配置文件的调用方（测试 / 探针）。

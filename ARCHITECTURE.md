@@ -33,6 +33,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 - **`crates/umaai-cli`**：`frontend.rs`（`PrintFrontend`）、`logging.rs`（`StderrLogger`）、`setup.rs`（基础局装配）、`render/`（`term` / `style` / `explain` / `panel` / `table`）；无 bin。
 - **`crates/umaai-tests`**：`lib.rs`（`Checker` 与 `testing` 夹具）、`baseline.rs`（基线模型 / 跑法 / 比对 / 读写）、`baselines/*.json`（L4 基线）、`tests/`（端到端与基线回归）。
 - **`crates/umaai-update`**：`channel.rs`、`manifest.rs`、`transport.rs`、`updater.rs`、`hash.rs`、`error.rs`、`testing.rs`（`TestTransport`）。
+- **`crates/umaai-launcher`**：`config.rs`（`LauncherConfig`：品牌 / exe 名 / 布局 / 帧契约 / 自检参数 / 更新源 / 频道表 / 程序更新）、`app.rs`（菜单 / 路径 / 控制台）、`startup.rs`（通道只读自检）、`update.rs`（数据频道更新）、`program.rs`（整包程序更新 + 验签）；**零模拟/搜索依赖**，剧本以编译期常量注入。
 
 ## 4. 架构硬约束
 

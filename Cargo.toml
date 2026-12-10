@@ -7,8 +7,9 @@ members = [
     "crates/umaai-cli",
     "crates/umaai-tests",
     "crates/umaai-update",
+    "crates/umaai-launcher",
 ]
-# 空剧本仓模板不进 workspace（验收条款「workspace 仅含 6 个 crate」）；
+# 空剧本仓模板不进 workspace（workspace 成员见上，模板不在此列）；
 # 它是独立 workspace，用 `cargo check --manifest-path templates/umaai-scenario/Cargo.toml --workspace` 单独守门
 exclude = ["templates"]
 
@@ -25,6 +26,8 @@ umaai = { path = "crates/umaai" }
 umaai-cli = { path = "crates/umaai-cli" }
 # 分发客户端公共库：**不在引擎依赖链上**（引擎与剧本都不依赖它），宿主入口按需引用
 umaai-update = { path = "crates/umaai-update" }
+# 发布启动器：只依赖 umaai-update 与终端/解压件，**零模拟/搜索依赖**
+umaai-launcher = { path = "crates/umaai-launcher" }
 
 # 轻量基础依赖（核心层仅允许此类；终端/计算/网络重依赖不得进入核心层）
 # 版本按当前最新已发布版本钉下限（`cargo add` 不支持写 workspace 依赖，故直接登记）
@@ -42,6 +45,8 @@ rayon = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
+inquire = "0.9.4"
+zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 tabled = { version = "0.22.0", features = ["ansi"] }
 thiserror = "2.0.21"
 toml = "0.9.12"
