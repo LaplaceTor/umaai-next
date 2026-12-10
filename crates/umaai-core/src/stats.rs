@@ -202,6 +202,17 @@ pub fn paired_runs_for_effect(sd: f64, effect: f64) -> u32 {
     if n >= f64::from(u32::MAX) { u32::MAX } else { n as u32 }
 }
 
+/// 均值漂移的允许偏差：合并标准误 × `sigma` 与相对容差 `rel × |reference|` 取大
+///
+/// `sd_a` / `n_a` 为基线样本的标准差与样本数，`sd_b` / `n_b` 为本次复跑的；
+/// 样本数为 0 的一侧标准误记 0。样本少时由标准误兜底，样本多时由相对容差兜底。
+#[must_use]
+pub fn tolerance_allow(sd_a: f64, n_a: usize, sd_b: f64, n_b: usize, sigma: f64, rel: f64, reference: f64) -> f64 {
+    let se = |sd: f64, n: usize| if n == 0 { 0.0 } else { sd / (n as f64).sqrt() };
+    let variance = se(sd_a, n_a).powi(2) + se(sd_b, n_b).powi(2);
+    (sigma * variance.sqrt()).max(rel * reference.abs())
+}
+
 /// 标准正态分布函数 `Φ(z)`
 ///
 /// 用 Abramowitz–Stegun 7.1.26 的 `erf` 近似（绝对误差 < 1.5e-7），够撑 p 值与判定；
@@ -629,6 +640,20 @@ mod tests {
         assert_eq!(median(&[3.0]), Some(3.0));
         assert_eq!(median(&[1.0, 3.0, 2.0]), Some(2.0));
         assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+    }
+
+    /// 层1：容差取「合并标准误 × sigma」与「相对容差」的较大者
+    #[test]
+    fn test_tolerance_allow() {
+        let expect = 3.0 * (1526.3f64 / 10f64.sqrt()).hypot(1526.3 / 3f64.sqrt());
+        let allow = tolerance_allow(1526.3, 10, 1526.3, 3, 3.0, 0.01, 84_639.2);
+        assert!((allow - expect).abs() < 1e-6, "小样本由标准误兜底: {allow} vs {expect}");
+        assert!(allow > 846.0);
+
+        let allow = tolerance_allow(1526.3, 10_000, 1526.3, 10_000, 3.0, 0.01, 84_639.2);
+        assert!((allow - 846.392).abs() < 1e-6, "大样本由相对容差兜底: {allow}");
+
+        assert_eq!(tolerance_allow(0.0, 0, 0.0, 0, 3.0, 0.0, 0.0), 0.0);
     }
 
     /// 层1：分位线性插值与原实现口径一致

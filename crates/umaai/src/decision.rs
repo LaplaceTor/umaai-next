@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 一个候选动作
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     /// 候选的人类可读描述（前端按下标映射动作名）
     pub description: String,
@@ -17,6 +17,15 @@ pub struct Candidate {
     pub score: Option<f64>,
     /// 该候选的搜索次数；无评分路径记 0
     pub n: u32,
+    /// 候选在调用方完整候选空间里的下标；无下标路径为 `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// 相对中选候选的 CRN 配对差分标准误；不适用为 `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_se: Option<f64>,
+    /// 是否在淘汰制搜索中被提前淘汰；非淘汰路径为 `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eliminated: Option<bool>,
 }
 
 /// 一次决策的上下文
@@ -56,18 +65,29 @@ impl DecisionRecord {
     /// 全部搜索次数为 0 时退化为按候选等权；无带评分候选时为 0。
     /// 只统计带评分的候选，未评分的候选不参与加权（其 `n` 不稀释基线）。
     pub fn baseline_score(&self) -> f64 {
-        let scored = self.candidates.iter().filter_map(|c| c.score.map(|s| (s, c.n)));
-        let (sum_s, sum_sn, count, total_n) = scored.fold((0.0, 0.0, 0usize, 0u32), |(ss, ssn, c, tn), (s, n)| {
-            (ss + s, ssn + s * n as f64, c + 1, tn + n)
-        });
-        if count == 0 {
-            return 0.0;
-        }
-        if total_n == 0 {
-            sum_s / count as f64
-        } else {
-            sum_sn / total_n as f64
-        }
+        let scored: Vec<(f64, u32)> = self
+            .candidates
+            .iter()
+            .filter_map(|c| c.score.map(|s| (s, c.n)))
+            .collect();
+        weighted_baseline(&scored)
+    }
+}
+
+/// 候选按搜索次数加权的期望分：`Σ score×n / Σ n`
+///
+/// 只接收带评分的候选；空切片返回 0，全部次数为 0 时退化为按候选等权。
+pub fn weighted_baseline(scored: &[(f64, u32)]) -> f64 {
+    if scored.is_empty() {
+        return 0.0;
+    }
+    let (sum_score, sum_score_n, total_n) = scored.iter().fold((0.0, 0.0, 0u32), |(ss, ssn, tn), &(score, n)| {
+        (ss + score, ssn + score * f64::from(n), tn + n)
+    });
+    if total_n == 0 {
+        sum_score / scored.len() as f64
+    } else {
+        sum_score_n / f64::from(total_n)
     }
 }
 
@@ -89,6 +109,7 @@ mod tests {
             description: format!("{score:?}/{n}"),
             score,
             n,
+            ..Candidate::default()
         }
     }
 

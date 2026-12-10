@@ -135,11 +135,13 @@ fn runner_full_game() -> Result<()> {
                 description: "训练：速度".to_string(),
                 score: Some(100.0),
                 n: 8,
+                ..Candidate::default()
             },
             Candidate {
                 description: "训练：耐力".to_string(),
                 score: Some(120.0),
                 n: 8,
+                ..Candidate::default()
             },
         ],
         extra: None,

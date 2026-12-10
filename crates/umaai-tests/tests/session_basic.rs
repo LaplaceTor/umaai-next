@@ -221,11 +221,13 @@ fn train_record() -> DecisionRecord {
                 description: "训练：速度".to_string(),
                 score: Some(1000.0),
                 n: 4,
+                ..Candidate::default()
             },
             Candidate {
                 description: "休息".to_string(),
                 score: Some(900.0),
                 n: 4,
+                ..Candidate::default()
             },
         ],
         extra: None,

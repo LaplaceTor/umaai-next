@@ -26,7 +26,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 
 ## 3. 各 Crate 与关键落点
 
-- **`crates/umaai-core`**：`rng.rs`（无状态流 + 三流原语）、`array.rs`、`crn.rs`、`stats.rs`、`score.rs`、`luck.rs`（零漂移运气与 P90 重开追踪）、`flags.rs`、`race_mask.rs`、`diag.rs`、`error.rs`、`testing.rs`、`data/`（`DataSource` 抽象：`DirSource` / `MemorySource` + `manifest` 校验）、`gamedata/`（静态表纯 schema/DTO）。
+- **`crates/umaai-core`**：`rng.rs`（无状态流 + 三流原语）、`array.rs`、`crn.rs`、`stats.rs`、`score.rs`、`luck.rs`（零漂移运气与 P90 重开追踪）、`flags.rs`、`race_mask.rs`、`race_grades.rs`（比赛等级表按适性合并）、`diag.rs`、`error.rs`、`testing.rs`、`data/`（`DataSource` 抽象：`DirSource` / `MemorySource` + `manifest` 校验）、`gamedata/`（静态表纯 schema/DTO）。
 - **`crates/umasim`**：`game/`（`Game` / `Person` / `ActionEnum` / `TrainingValueSource` / `Trainer` 契约、`StageId`、`Uma`、`SupportCard`、`InheritInfo`）与 `game/base/`（`BaseGame`、`BasePerson`、`BaseAction`、`BasicGame`、`BasicStage`）；`search/`（`FlatSearch`、`FlatSearchGame`、`SearchConfig`、`ActionResult`、`SearchOutput`、`TerminalRecord`）；`trainer/`（参考训练员）。
 - **`crates/umaai`**：`config/`（`Config` 与 `OverlayConfig` 覆盖层）、`runner.rs`、`session.rs`、`frontend.rs`、`decision.rs`、`protocol/`（通用段 / 事件段 / 终局帧 / `channel` 帧通道）。
 - **`crates/umaai-cli`**：`cli.rs`、`frontend.rs`（`PrintFrontend`）、`render/`（`term` / `style` / `explain` / `panel` / `table`）、`main.rs`（bin `umaai-cli`）。

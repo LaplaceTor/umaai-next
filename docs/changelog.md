@@ -2,6 +2,11 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2026-12-10
+- 新增 `umaai_core::race_grades`：`merge_by_aptitude` / `enabled_combinations` 从剧本仓 `game/race_table.rs` 整段平移（含 5 条单测），剧本仓删除原实现
+- 新增 `umaai_core::stats::tolerance_allow`：均值漂移容差 = 合并标准误 × σ 与相对容差取大；剧本基线裁判改调
+- `umaai::decision::Candidate` 增可选 `index` / `paired_se` / `eliminated`（serde 缺省跳过，旧 JSON 逐字节不变），并导出 `decision::weighted_baseline` 供剧本复用
+
 ## 2026-12-09
 - 默认样本分配切到 Racing：`SearchScheme::default()` = `Race`，`gamedata/ai_config.toml` 显式 `scheme = { kind = "race" }`；`SearchConfig::default()` 仍走 UCB（只服务测试与探针）
 - 新增 `search::objective`（Mean / Risk 风险目标、`RiskConfig` / `RiskGate` / `RiskContext`）、`TurnTraceBase`（逐回合 9 字段观测）与 `stats::t_quantile`（不完全 beta + 二分）
