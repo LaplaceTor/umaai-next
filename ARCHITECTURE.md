@@ -37,7 +37,7 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 
 ## 4. 架构硬约束
 
-- **三规则流 + 决策流与主种子注入**：**决策流**是 `run_stage` 参数、只喂 `Trainer`；**局面流**与**事件流**由 `BaseGame` 持有，按 `derive_seed(master, [turn, tag])` 每回合派生；**策略流**由具体 `Game` 自持并从同一 `master` 派生。`master` 由 `Runner` / `Session` 或 `fork_for_rollout` 注入，未注入即报错。
+- **三规则流 + 决策流与主种子注入**：**决策流**是 `run_stage` 参数、只喂 `Trainer`；**局面流**与**事件流**由 `BaseGame` 持有，按 `derive_seed(master, [turn, tag])` 每回合派生；**策略流**由具体 `Game` 自持并从同一 `master` 派生。`master` 由 `Runner` 或 `fork_for_rollout` 注入，未注入即报错。
 - **`Deref` 底座不得与契约同名**：`BaseGame` 的公开方法不得与 `Game` 契约方法同名（如底座入口 `init_rule_streams` vs 契约 `set_rule_master`）；`take_rule_streams` / `put_rule_streams` 须成对使用。
 - **`StageId` 显式赋号**：引擎只透传 `StageId`，数值为稳定契约，只增不改（改号导致旧种子与基线失效）。
 - **人头布局契约**：`persons[0..卡组长度]` 与 `deck` 逐槽同序，非卡人头只在尾部 `add_person` 追加；禁止写死 `person_index`，定位用 `person_index_of_type` / `person_index_of_card` / `deck_index_of`。

@@ -9,9 +9,10 @@
 | `umaai-core` | 核心层：纯 schema/DTO、`DataSource` 数据加载、RNG 三流、CRN、统计原语与诊断宏（零重依赖） |
 | `umasim` | 计算层：`Game` / `Person` / `ActionEnum` / `Trainer` 契约、`BaseGame` 状态底座与 `FlatSearch` 搜索框架 |
 | `umaai` | 引擎层：`Runner` 主循环、协议解析与 `Config` 覆盖层 |
-| `umaai-cli` | 终端样例面：呈现原语、`PrintFrontend` 与 `umaai-cli` bin |
+| `umaai-cli` | 终端样例面：呈现原语、`PrintFrontend` 与日志（无 bin，入口由宿主 / 剧本提供） |
 | `umaai-tests` | 测试面：跨 crate 集成、端到端冒烟与 L4 基线自动判定（`publish = false`） |
 | `umaai-update` | 分发更新库：频道清单校验、传输抽象与回滚安装（零引擎依赖） |
+| `umaai-launcher` | 发布启动器：菜单 / 自检 / 数据更新 / 整包更新与验签（零模拟 / 搜索依赖） |
 
 ## 2. 常用命令
 

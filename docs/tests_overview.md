@@ -8,7 +8,7 @@
 |---|---|---|
 | L1 单元 | 各 crate `src/` 内联 `#[cfg(test)]` | `assert` |
 | L2 模块集成 | `umaai-core/tests/data_load.rs`、`umaai/tests/{channel,config,protocol,runner}.rs`、`umaai-update/tests/update_flow.rs` | `print` + `Checker`/`Checks`（返回 `Result`） |
-| L3 跨 crate 端到端 | `umaai-tests/tests/{basic_game,rule_streams,runner_basic,search_smoke,smoke,status_score}.rs` | `print` + `Checker`（返回 `Result`） |
+| L3 跨 crate 端到端 | `umaai-tests/tests/{basic_game,rule_streams,runner_basic,rng_seed_probe,search_smoke,smoke,status_score}.rs` | `print` + `Checker`（返回 `Result`） |
 | L4 baseline | `umaai-tests/tests/baseline.rs` + `umaai-tests/baselines/*.json` | 逐项容差比对（返回 `Err`） |
 
 - **只含内联单测的 crate**：`umasim`（另含 1 条 `` `ignore` `` doctest）、`umaai-cli`。

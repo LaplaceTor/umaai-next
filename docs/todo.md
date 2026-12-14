@@ -4,7 +4,7 @@
 
 ## 1. 更新与分发（`umaai-update` 后续）
 
-- **P6c′-b 入口接线**：`umaai-cli` 引入 `update` 子命令与呈现（频道声明、`--check` / `--yes` / `--from-dir` / `--ura-root`，设计见 [`update.md`](update.md) §3.1）。
+- **P6c′-b 入口接线**：在宿主入口（桌面 CLI / 剧本入口）引入 `update` 子命令与呈现（频道声明、`--check` / `--yes` / `--from-dir` / `--ura-root`，设计见 [`update.md`](update.md) §3.1）；`umaai-cli` 已无 bin，落点改为宿主侧。
 - **P6c′-c 自更新频道**：`Target::SelfExe` 与 Windows `rename` → 拉起新进程防循环时序（见 [`update.md`](update.md) §3.2）。
 - **P6c′-d 发布侧改造**：CDN 目录与 `manifest::build` 生成 `update.json`、`ai_data` 补齐、发布步骤文档（见 [`update.md`](update.md) §3.3）。
 - **安全档增强（延后）**：清单签名与安装前 Authenticode 验签。

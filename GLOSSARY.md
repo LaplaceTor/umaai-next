@@ -11,7 +11,7 @@
 纯计算层，承载 `Game` / `Person` / `ActionEnum` / `Trainer` 契约、`BaseGame` 状态底座与 `FlatSearch` 搜索框架（无终端依赖）。
 
 **引擎层（`umaai`）**：
-运行编排层，承载 `Runner`、`Session`、`Config` 覆盖层、`Frontend` 回调契约与帧协议解析。
+运行编排层，承载 `Runner`、`Config` 覆盖层、`Frontend` 回调契约与帧协议解析。
 
 **剧本仓（scenario repo）**：
 以独立 workspace 形态引用引擎稳定面的具体剧本仓库（不进引擎仓、不 fork 引擎）。

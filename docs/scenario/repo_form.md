@@ -1,7 +1,7 @@
 # 剧本仓边界与引擎钩子流程
 
 > 适用范围：引擎维护者在评审跨仓需求、模板边界与引擎钩子时遵循的规范。
-> 剧本仓内部结构（五 crate 分工、数据配置、文档体系、测试与验收）以 [`templates/umaai-scenario/`](../../templates/umaai-scenario/README.md) 为准，本文不再重复。
+> 剧本仓内部结构（六 crate 分工、数据配置、文档体系、测试与验收）以 [`templates/umaai-scenario/`](../../templates/umaai-scenario/README.md) 为准，本文不再重复。
 
 ## 1. 模板与跨仓边界
 
