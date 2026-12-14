@@ -37,7 +37,8 @@ cargo run --release --bin scenario --            # 样例训练员
 cargo run --release --bin scenario -- random     # 引擎随机基线（对照用）
 cargo run --release --bin scenario -- manual     # 无颜色人工选择（机制核对用）
 cargo run --release --bin scenario -- --version # 对齐启动器 --version 契约
-cargo run --release --bin scenario -- online --root <帧目录>  # 在线示例：逐帧打印输出信封
+cargo run --release --bin scenario -- online --root <帧目录>  # 在线示例：帧还原后决策，逐帧打印输出信封
+cargo run --release --bin scenario -- search --seed 7  # 训练决策点跑一次 FlatSearch（默认 Race）示例
 cargo run --release --bin scenario-ai           # 发布启动器薄壳（先替换 CONFIG 常量）
 
 cargo fmt --all --check

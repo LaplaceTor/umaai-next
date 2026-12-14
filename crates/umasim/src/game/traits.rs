@@ -216,7 +216,7 @@ pub trait Game: Clone + TrainingValueSource {
     fn rule_master(&self) -> Option<u64>;
     /// 注入规则主种子，并按当前回合派生出规则流
     ///
-    /// 注入点：整局入口（`Runner` / `Session`）与搜索分支（`FlatSearchGame::fork_for_rollout`）。
+    /// 注入点：整局入口（`Runner`）与搜索分支（`FlatSearchGame::fork_for_rollout`）。
     /// 未注入就推进会**报错**，不静默回退单流。
     fn set_rule_master(&mut self, master: u64);
     /// 当前阶段位置（剧本自定的数字标识）

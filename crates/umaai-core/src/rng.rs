@@ -226,6 +226,14 @@ impl StrategyRng {
         Self(SplitmixRng::new(master))
     }
 
+    /// 按 `(master, turn)` 派生策略流；`master = None` 时返回 `None`
+    ///
+    /// 策略流由具体 `Game` 自持：本函数只统一 [`StreamTag::Strategy`] 的派生 + 构造，
+    /// 不替剧本决定何时重置。
+    pub fn for_turn(master: Option<u64>, turn: u64) -> Option<Self> {
+        master.map(|master| Self::new(StreamTag::Strategy.derive(master, turn)))
+    }
+
     /// 当前主种子（测试观测用）
     pub fn master(&self) -> u64 {
         self.0.master()

@@ -11,6 +11,11 @@ parallel = ["dep:rayon"]
 # 审计对照臂（UCB / SH 分配）：默认不编入，生产路径只有 Race 与均匀分配；
 # 选中未编入的方案会直接报错，不静默退回。（对照臂，非生产默认）
 audit-arms = []
+# 基础局（BasicGame）**默认编入**，不加 feature 门控（2026-12-14 复核决策）：
+# 它是搜索内核 / L4 基线 / 端到端测试的唯一参考实现，生产侧只多出定义本体与
+# `impl FlatSearchGame`（约 1.1k 行）；测试引用集中在 `search/flat_search/tests.rs`、
+# `umaai-tests` 与 `umaai/tests/runner.rs`，端到端用例实测 0.16s，无精简收益。
+# 下游若确需裁剪，再加 `basic-game` feature（需同步改三处 cfg 与两个 dev-dependencies）。
 
 [dependencies]
 umaai-core.workspace = true
@@ -23,3 +28,7 @@ rand_distr.workspace = true
 rand.workspace = true
 rayon = { workspace = true, optional = true }
 log.workspace = true
+
+[dev-dependencies]
+# 只用于 RiskConfig 反序列化契约测试
+serde_json.workspace = true

@@ -5,10 +5,17 @@
 //! 安全门控由调用方填，本模块不读任何局面状态。
 
 use anyhow::{Result, bail};
+use serde::Deserialize;
 use umaai_core::stats;
 
+use super::row_mean;
+
 /// 风险控制配置
-#[derive(Debug, Clone, PartialEq)]
+///
+/// 与 [`P90Config`](crate::luck::P90Config) 同契约：可直接从 TOML / JSON 反序列化，
+/// 缺字段走 [`Default`]（剧本配置只写要覆盖的项），未知键严格报错。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RiskConfig {
     /// 右尾条件期望分位带宽 α ∈ (0, 1]
     pub alpha: f64,
@@ -185,25 +192,30 @@ fn ucvar_alpha(samples: &[f64], alpha: f64, mean: f64) -> f64 {
     if alpha >= 1.0 || samples.len() <= 1 {
         return mean;
     }
+    let n = samples.len();
+    // 只取降序前 ceil(α·n)+1 个：边界样本之后的样本权重为 0，全量排序是白做
+    // （select_nth 先就位边界，再只对前缀排序；前缀顺序与全排序一致，累加逐位相同）
+    let take = ((alpha * n as f64).ceil() as usize + 1).min(n);
     let mut sorted = samples.to_vec();
-    sorted.sort_by(|a, b| b.total_cmp(a));
-    let step = 1.0 / sorted.len() as f64;
+    sorted.select_nth_unstable_by(take - 1, |a, b| b.total_cmp(a));
+    sorted[..take].sort_by(|a, b| b.total_cmp(a));
+    let step = 1.0 / n as f64;
     let mut remaining = alpha;
     let mut weighted_sum = 0.0;
-    for &value in &sorted {
+    for &value in &sorted[..take] {
         if remaining <= 0.0 {
             break;
         }
-        let take = remaining.min(step);
-        weighted_sum += value * take;
-        remaining -= take;
+        let weight = remaining.min(step);
+        weighted_sum += value * weight;
+        remaining -= weight;
     }
     weighted_sum / alpha
 }
 
 /// 计算候选相对基准动作在 CRN 配对交集上的差分中位数损失
 fn paired_median_loss(base_row: &[Option<f64>], cand_row: &[Option<f64>]) -> f64 {
-    let diffs: Vec<f64> = base_row
+    let mut diffs: Vec<f64> = base_row
         .iter()
         .zip(cand_row.iter())
         .filter_map(|(b, c)| match (b, c) {
@@ -211,7 +223,23 @@ fn paired_median_loss(base_row: &[Option<f64>], cand_row: &[Option<f64>]) -> f64
             _ => None,
         })
         .collect();
-    stats::median(&diffs).map_or(0.0, |median| median.max(0.0))
+    if diffs.is_empty() {
+        return 0.0;
+    }
+    // 与 stats::median 同口径（偶数取中间两数均值），但用 select_nth 只定位中位，
+    // 不对全长排序：中位数与 stats::percentile 的线性插值逐位相同
+    let n = diffs.len();
+    let (lo, hi) = ((n - 1) / 2, n / 2);
+    diffs.select_nth_unstable_by(hi, f64::total_cmp);
+    let hi_value = diffs[hi];
+    let lo_value = if lo == hi {
+        hi_value
+    } else {
+        diffs.select_nth_unstable_by(lo, f64::total_cmp);
+        diffs[lo]
+    };
+    let (a, b) = (lo_value.min(hi_value), lo_value.max(hi_value));
+    stats::percentile(&[a, b], 0.5).max(0.0)
 }
 
 /// 对 CRN 对齐的逐候选 rollout 样本执行风险排序
@@ -236,21 +264,7 @@ where
     // 先只求均值：零 λ 分支不需要每行的有限样本副本
     let mut means: Vec<f64> = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut count = 0usize;
-        let mut sum = 0.0;
-        for value in row.as_ref() {
-            if let Some(value) = (*value).filter(|v| v.is_finite()) {
-                sum += value;
-                count += 1;
-            }
-        }
-        if count == 0 {
-            return None;
-        }
-        let mean = sum / count as f64;
-        if !mean.is_finite() {
-            return None;
-        }
+        let mean = row_mean(row.as_ref())?;
         means.push(mean);
     }
 
@@ -344,6 +358,18 @@ where
 mod tests {
     use super::*;
     use crate::search::objective::Objective;
+
+    /// 与 `P90Config` 同契约：缺字段走默认，未知键严格报错
+    #[test]
+    fn deserializes_with_defaults_and_rejects_unknown() {
+        let parsed: RiskConfig = serde_json::from_str(r#"{"alpha": 0.3}"#).expect("缺省字段应走默认");
+        assert_eq!(parsed.alpha, 0.3);
+        assert_eq!(parsed.lambda_max, RiskConfig::default().lambda_max);
+        assert!(
+            serde_json::from_str::<RiskConfig>(r#"{"alpha": 0.3, "foo": 1}"#).is_err(),
+            "未知键应报错"
+        );
+    }
 
     /// 死区严格返回 0.0（缺失 / 非有限 / z ≤ z_cut / raw < λ_ε）
     #[test]

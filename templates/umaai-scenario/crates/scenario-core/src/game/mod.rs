@@ -4,6 +4,7 @@
 //! 阶段机、人头与剧本资产。契约 impl 集中在 [`traits`]，本文件只放 inherent 方法。
 
 pub mod action;
+pub mod restore;
 pub mod stage;
 pub mod traits;
 
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use umaai::Config;
 use umaai_core::Data;
 use umaai_core::gamedata::ActionValue;
-use umaai_core::rng::{StrategyRng, StreamTag};
+use umaai_core::rng::StrategyRng;
 use umasim::game::base::{BaseGame, BasePerson, RuleStreams};
 use umasim::game::{Game, InheritInfo, Trainer, TrainingValueSource};
 
@@ -135,11 +136,7 @@ impl ScenarioGame {
 
     /// 派生本局面自持的策略流（注入点与回合边界调用）
     pub(crate) fn reset_strategy_stream(&mut self) {
-        let turn = self.base.turn as u64;
-        self.strategy = self
-            .base
-            .master()
-            .map(|master| StrategyRng::new(StreamTag::Strategy.derive(master, turn)));
+        self.strategy = StrategyRng::for_turn(self.base.master(), self.base.turn as u64);
     }
 
     /// 单阶段推进（模板版阶段机；真实剧本按自己的回合结构改）

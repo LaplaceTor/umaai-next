@@ -4,6 +4,7 @@
 //! 终局多维观测另由 `search::terminal` 承载，两者互不影响。
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -122,6 +123,15 @@ impl ActionResult {
         result
     }
 
+    /// 按排名加权均值的全序比较（`total_cmp` 内核，含 NaN 时也是全序）
+    ///
+    /// 只统一「两个候选的加权均值谁大」这一比较；平局后的优先级（`engine_pick`、
+    /// 上一轮顺序、下标）仍由各调度器自己决定。
+    pub fn cmp_weighted_mean(&self, other: &Self, radical_factor: f64) -> Ordering {
+        self.weighted_mean(radical_factor)
+            .total_cmp(&other.weighted_mean(radical_factor))
+    }
+
     /// 不含缓存的加权平均分计算
     ///
     /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权。
@@ -223,11 +233,7 @@ impl<A, D> SearchOutput<A, D> {
         let best_action_idx = action_results
             .iter()
             .enumerate()
-            .max_by(|(_, a), (_, b)| {
-                let wa = a.weighted_mean(radical_factor);
-                let wb = b.weighted_mean(radical_factor);
-                wa.partial_cmp(&wb).unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .max_by(|(_, a), (_, b)| a.cmp_weighted_mean(b, radical_factor))
             .map(|(i, _)| i)
             .unwrap_or(0);
 

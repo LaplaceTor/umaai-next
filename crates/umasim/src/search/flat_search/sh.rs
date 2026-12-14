@@ -99,11 +99,7 @@ fn validate_sh_permutation(alive: &[usize], ordered: &[usize], num_actions: usiz
 #[cfg(feature = "audit-arms")]
 fn default_sh_ranking(alive: &[usize], action_results: &[ActionResult], radical_factor: f64) -> ShRanking {
     let mut ordered_alive = alive.to_vec();
-    ordered_alive.sort_by(|&a, &b| {
-        let wa = action_results[a].weighted_mean(radical_factor);
-        let wb = action_results[b].weighted_mean(radical_factor);
-        wb.partial_cmp(&wa).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    ordered_alive.sort_by(|&a, &b| action_results[b].cmp_weighted_mean(&action_results[a], radical_factor));
     ShRanking {
         ordered_alive,
         apply_mean_racing_guards: true,

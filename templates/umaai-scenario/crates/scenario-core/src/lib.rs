@@ -25,6 +25,7 @@
 pub mod config;
 pub mod data;
 pub mod game;
+pub mod search;
 pub mod testing;
 pub mod trainer;
 

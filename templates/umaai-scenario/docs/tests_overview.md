@@ -6,6 +6,8 @@
 
 ## 1. 分 crate
 
+> 下表是**真实剧本仓补齐 `<剧本>-tests` crate 后的目标形态**；模板本身不带基线设施（`scenario-sim` 只留骨架），照抄表格前先建 `tests/`。
+
 | crate | 测试面 | 现状 |
 |---|---|---|
 | `<剧本>-core` | 内联单测 + `tests/mechanics.rs`（机制集成） | `<已有 / 待补>` |
@@ -36,5 +38,5 @@
 | 冒烟 | 固定种子跑满回合、两次逐位一致 | `Result` / 非零退出 |
 | 基线 | 一基线一 JSON（`input` 自持、`expect` 逐项容差、`meta` 不含路径） | 自动比对，失败返回 `Err` |
 
-- 重录命令：`UPDATE_BASELINES=1 cargo test -p <scenario>-tests --test baseline --release`
+- 重录命令（补齐 `<剧本>-tests` crate 后）：`UPDATE_BASELINES=1 cargo test -p <scenario>-tests --test baseline --release`
 - 数值占位替换后必须重录，并在 [`changelog.md`](changelog.md) 记影响面。

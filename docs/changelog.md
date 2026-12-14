@@ -2,12 +2,19 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2026-12-14
+- `RiskConfig` 补 `serde::Deserialize` 与 `#[serde(default, deny_unknown_fields)]`，与 `P90Config` 的配置契约一致；补缺省/未知键反序列化单测
+- `umasim` 的 `BasicGame` 维持默认编入：端到端 2 个用例实测 0.16s、引用集中在搜索内核单测，feature 门控无收益；决策与触发条件写进 `Cargo.toml` feature 段注释
+- 模板在线闭环落地：`ScenarioGame::from_frame` 只接引擎通用段（剧本专属阶段 / 人头 / 检查点留 stub 边界），`scenario-ai::decide_frame` 串起帧 → 还原 → 样例训练员 → 信封，`scenario-cli` 的 `online` 改真实决策并新增 `search` 子命令；新增 `scenario-core::search::search_example`（`FlatSearch` + 默认 Race）；模板 ARCHITECTURE / README / todo 同步
+- `risk::ucvar_alpha` / `paired_median_loss` 改 `select_nth`（只取降序前缀 / 中位，不再整段排序）；正 λ 额外开销实测约 13% → 5%，结果逐位一致；`Objective::row_mean` 提取供 `mean_rank` 与 `risk::rank` 共用
+- `ActionResult::cmp_weighted_mean`（`total_cmp` 内核）统一 result / SH / Race 的比较器：非 NaN 排序不变，含 NaN 时统一为全序（原 `partial_cmp` 视作相等）
+- `StrategyRng::for_turn` 统一「`StreamTag::Strategy.derive` + 构造」的拼装，BasicGame 与模板改用；剧本仓 SH 风险排序的候选行改为借用切片（去掉整行 clone）
 ## 2026-12-11
 - `luck` 从 `umaai-core` 迁入 `umasim`（core 层门槛只收与算法无关的原语）；同时泛化剧本语义命名：`DecisionSurface::Advice` → `Auxiliary`、`quit_on_missed_great_success` → `quit_on_hard_event`、`missed_great_success` → `hard_quit_triggered`、`QuitReason::HardCheckPointMissed` / `HardFreeRaceFailed` → `HardEventMissed` / `HardCareerFailed`；硬重开阈值改为 `P90Config::hard_quit_career_failed_rate`（默认 0.99）
 - `P90Config::validate` 与 `LuckTracker` 全部入口统一 `anyhow::Result`，与 `RiskConfig` 的错误契约对齐；`RiskGate::checkpoint_tight` 改名 `scenario_blocked`（字段语义由调用方判定）
 - 删除 `umaai-cli/src/setup.rs`（全仓零调用），`umasim` 降为 `umaai-cli` 的 dev-dependency
 - `flat_search.rs` 内联单测拆到 `flat_search/tests.rs`（主文件 2871 → 1434 行），deslop `long-file` 清零；拆分后 `umasim` 118 条测试全绿
-- `flat_search` 按策略拆分子模块：`flat_search/sh.rs`（ShRoundView / ShRanking / ShParams / ShOutcome + 默认排名与排列校验）、`flat_search/ucb.rs`（UCB 分配与选择器）；主文件 1365 → 976 行，公开路径由 `pub use sh::{ShRanking, ShRoundView}` 保持；默认与 `audit-arms` 两档测试、12 份 `search_root` 基线、剧本四行 baseline 均逐位不变
+- `flat_search` 按策略拆分子模块：`flat_search/sh.rs`（ShRoundView / ShRanking / ShParams / ShOutcome + 默认排名与排列校验）、`flat_search/ucb.rs`（UCB 分配与选择器）；主文件 1365 → 976 行，公开路径由 `pub use sh::{ShRanking, ShRoundView}` 保持；默认与 `audit-arms` 两档测试、11 份 `search_root` 基线、剧本四行 baseline 均逐位不变
 - 模板 `templates/umaai-scenario` 接入在线与发布面：新增 `scenario-launcher` 薄壳（注入 `LauncherConfig` 调 `umaai_launcher::run`）；`scenario-ai` 接 `protocol::output` / `final_score` / `umasim::luck` 最小示例；`scenario-cli` 支持 `--version` 与 `online --root`（真机监听 / 回放目录）；模板 workspace 升为 6 crate，模板 fmt / clippy / test 档通过
 - 启动器配置全接线：`LauncherConfig` 33 个字段全部有消费点（页眉 / 窗口标题、exe 名与在线子命令、数据与便携目录、插件三层目录、帧白名单、自检开关与超时、本地清单路径、程序频道协议值 / 文件表 / 指纹 / 临时目录），删除写死的 `PROGRAM_FILES` / `LAUNCHER_REL` / `THUMBPRINTS` / `WORK_ROOT` 等模块常量
 - 数据频道改由 `config.channels` 驱动：菜单项、启动自检与单频道更新都按 `ChannelSpec` 迭代，删除 `DataChannel` 三枚举与写死的频道顺序；新增 `channel.rs` 承载「落地目录 / 形态守卫 / schema 门控 / 本地版本标记」
@@ -23,7 +30,7 @@
 - `umaai::decision::Candidate` 增可选 `index` / `paired_se` / `eliminated`（serde 缺省跳过，旧 JSON 逐字节不变），并导出 `decision::weighted_baseline` 供剧本复用
 
 ## 2026-12-09
-- 默认样本分配切到 Racing：`SearchScheme::default()` = `Race`，`gamedata/ai_config.toml` 显式 `scheme = { kind = "race" }`；`SearchConfig::default()` 仍走 UCB（只服务测试与探针）
+- 默认样本分配切到 Racing：`SearchScheme::default()` = `Race`，`gamedata/ai_config.toml` 显式 `scheme = { kind = "race" }`；`SearchConfig::default()` 仍走 UCB（只服务测试与探针；2026-12-10 修正：结构默认已改为 Race，与 serde 缺省一致）
 - 新增 `search::objective`（Mean / Risk 风险目标、`RiskConfig` / `RiskGate` / `RiskContext`）、`TurnTraceBase`（逐回合 9 字段观测）与 `stats::t_quantile`（不完全 beta + 二分）
 - `ActionResult` 改分数桶（`BTreeMap`）替代 clone + sort，`status_point` 加 4096 项预计算表；两处 bit-equal 单测
 - 基线体系：`Kind::TurnTrace`、tier 由搜索预算推导、`search_root` 支持指定根回合；A 档 15 份（含 race），`search_smoke` 预算 512

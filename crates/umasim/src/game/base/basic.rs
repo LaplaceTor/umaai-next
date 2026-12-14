@@ -13,7 +13,7 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use umaai_core::gamedata::EventData;
-use umaai_core::rng::{StrategyRng, StreamTag};
+use umaai_core::rng::StrategyRng;
 use umaai_core::{AttributeArray, Data, Ill};
 
 use crate::game::base::{BaseAction, BaseGame, BasePerson, BasicStage, RuleStreams};
@@ -262,11 +262,7 @@ impl BasicGame {
 
     /// 按 `(master, turn)` 派生本局面自持的策略流（注入点与回合边界调用）
     fn reset_strategy_stream(&mut self) {
-        let turn = self.base.turn as u64;
-        self.strategy = self
-            .base
-            .master()
-            .map(|master| StrategyRng::new(StreamTag::Strategy.derive(master, turn)));
+        self.strategy = StrategyRng::for_turn(self.base.master(), self.base.turn as u64);
     }
 
     /// 友人的人头下标（按友人卡的 `card_id` 反查）

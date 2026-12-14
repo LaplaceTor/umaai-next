@@ -20,3 +20,20 @@ pub fn repo_root() -> PathBuf {
 pub fn data_dir() -> PathBuf {
     repo_root().join("data")
 }
+
+/// 引擎静态数据根（在线还原 / 搜索测试用）
+///
+/// 模板仓内自检时 `data/` 可能还没按 README 补齐引擎 gamedata：先找
+/// `data/constants.json`，没有再回退到模板上溯两级的引擎 `gamedata/`。复制出仓后
+/// 只会命中 `data/`，不会悄悄读别的仓。
+pub fn static_data_dir() -> Option<PathBuf> {
+    let data = data_dir();
+    if data.join("constants.json").exists() {
+        return Some(data);
+    }
+    let engine = repo_root()
+        .parent()
+        .and_then(Path::parent)
+        .map(|root| root.join("gamedata"))?;
+    engine.join("constants.json").exists().then_some(engine)
+}

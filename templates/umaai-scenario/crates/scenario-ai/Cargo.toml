@@ -10,8 +10,11 @@ publish.workspace = true
 [dependencies]
 umaai.workspace = true
 umasim.workspace = true
+scenario-core.workspace = true
 anyhow.workspace = true
+rand.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-scenario-core.workspace = true
+# 测试要初始化引擎静态数据并读构建配置
+umaai-core.workspace = true

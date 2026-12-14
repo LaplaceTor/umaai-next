@@ -1051,9 +1051,11 @@ name = "scenario-ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rand",
  "scenario-core",
  "serde_json",
  "umaai",
+ "umaai-core",
  "umasim",
 ]
 

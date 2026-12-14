@@ -167,8 +167,7 @@ where
             .copied()
             .max_by(|&a, &b| {
                 self.action_results[a]
-                    .weighted_mean(self.root.radical_factor)
-                    .total_cmp(&self.action_results[b].weighted_mean(self.root.radical_factor))
+                    .cmp_weighted_mean(&self.action_results[b], self.root.radical_factor)
                     .then_with(|| b.cmp(&a))
             })
             .context("所有存活候选动作的 rollout 均失败，搜索结果不可用")
@@ -208,12 +207,14 @@ where
             protected
         });
         let z = race_z_threshold(self.n_planned);
-        let leader_wmean = self.action_results[leader].weighted_mean(self.root.radical_factor);
         self.alive.retain(|&idx| {
             if idx == leader || protected.as_ref().is_some_and(|p| p[idx]) {
                 return true;
             }
-            if self.action_results[idx].weighted_mean(self.root.radical_factor) >= leader_wmean {
+            // 与 `cmp_weighted_mean` 同一全序口径：平局（含同值）保留
+            if self.action_results[idx].cmp_weighted_mean(&self.action_results[leader], self.root.radical_factor)
+                != std::cmp::Ordering::Less
+            {
                 return true;
             }
             let (pair_count, mean_d, paired_se) =

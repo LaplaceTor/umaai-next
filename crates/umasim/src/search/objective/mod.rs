@@ -44,6 +44,25 @@ impl Objective {
     }
 }
 
+/// 一行 CRN 样本的算术均值；无有效样本或均值非有限时返回 `None`
+///
+/// `Mean` 与 `Risk` 两条排序共用：过滤 `None` 与非有限值，`count == 0` 视为不可用。
+pub(super) fn row_mean(row: &[Option<f64>]) -> Option<f64> {
+    let mut count = 0usize;
+    let mut sum = 0.0;
+    for value in row.iter().flatten() {
+        if value.is_finite() {
+            sum += *value;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let mean = sum / count as f64;
+    mean.is_finite().then_some(mean)
+}
+
 /// 纯均值排序（与 `risk` 的 λ = 0 分支同一排序键）
 fn mean_rank(rows: &[Vec<Option<f64>>], engine_pick: usize) -> Option<Vec<RiskPick>> {
     if rows.is_empty() || engine_pick >= rows.len() {
@@ -51,21 +70,7 @@ fn mean_rank(rows: &[Vec<Option<f64>>], engine_pick: usize) -> Option<Vec<RiskPi
     }
     let mut picks = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
-        let mut count = 0usize;
-        let mut sum = 0.0;
-        for value in row.iter().flatten() {
-            if value.is_finite() {
-                sum += *value;
-                count += 1;
-            }
-        }
-        if count == 0 {
-            return None;
-        }
-        let mean = sum / count as f64;
-        if !mean.is_finite() {
-            return None;
-        }
+        let mean = row_mean(row)?;
         picks.push(RiskPick {
             index,
             mean,
