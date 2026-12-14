@@ -1,0 +1,56 @@
+# Existing architectural debt suppressed by `deslop-please --allow`.
+# Fixing an entry here never fails CI; new issues not listed here fail.
+#
+# 底座状态与只读数据访问面（2026-12-14 拍板）：剧本与模板需要直接读写底座
+# （Uma / BaseGame / SupportCard）与只读静态表（Data / GameConstants / gamedata DTO）。
+# 这些是引擎契约给下游的访问面，按 field-leak 收口等于拆掉底座接口。
+# 结构性债务（module-cycle / tangle / shallow-module / 内部类型泄漏）仍由 CI 报告阻断。
+
+# Uma：底座马娘状态（剧本 / 模板 / 协议还原读写）
+field-leak umasim::game::uma::Uma::five_status
+field-leak umasim::game::uma::Uma::five_status_limit
+field-leak umasim::game::uma::Uma::flags
+field-leak umasim::game::uma::Uma::free_races
+field-leak umasim::game::uma::Uma::max_vital
+field-leak umasim::game::uma::Uma::motivation
+field-leak umasim::game::uma::Uma::race_bonus
+field-leak umasim::game::uma::Uma::skill_pt
+field-leak umasim::game::uma::Uma::skill_score
+field-leak umasim::game::uma::Uma::total_hints
+field-leak umasim::game::uma::Uma::vital
+
+# BaseGame：底座局状态
+field-leak umasim::game::base::BaseGame::deck
+field-leak umasim::game::base::BaseGame::distribution
+field-leak umasim::game::base::BaseGame::events
+field-leak umasim::game::base::BaseGame::friend
+field-leak umasim::game::base::BaseGame::inherit
+field-leak umasim::game::base::BaseGame::train_level_count
+field-leak umasim::game::base::BaseGame::turn
+field-leak umasim::game::base::BaseGame::uma
+field-leak umasim::game::base::BaseGame::unresolved_events
+
+# BasePerson / SupportCard / CardTrainingEffect：底座人物与卡状态
+field-leak umasim::game::base::person::BasePerson::person_index
+field-leak umasim::game::support_card::CardTrainingEffect::bonus
+field-leak umasim::game::support_card::CardTrainingEffect::wiz_vital_bonus
+field-leak umasim::game::support_card::CardTrainingEffect::youqing
+field-leak umasim::game::support_card::SupportCard::friendship
+field-leak umasim::game::support_card::SupportCard::is_locked
+
+# Data 与 gamedata 只读表 / 常量
+field-leak umaai_core::data::Data::consts
+field-leak umaai_core::data::Data::events
+field-leak umaai_core::gamedata::card::SupportCardData::card_value
+field-leak umaai_core::gamedata::constants::GameConstants::event_probs
+field-leak umaai_core::gamedata::constants::GameConstants::hint_event_value
+field-leak umaai_core::gamedata::constants::GameConstants::motivation_names
+field-leak umaai_core::gamedata::constants::GameConstants::train_names
+field-leak umaai_core::gamedata::constants::GameConstants::training_vital_threshold
+field-leak umaai_core::gamedata::uma::FreeRaceData::mask
+field-leak umaai_core::gamedata::uma::UmaData::free_races
+
+# 同模块跨类型取走自愈痕迹（FrameSource::Live → FileChannel::drain_notes）：
+# 值语义接口已具备（返回 owned Vec），deslop 仍按「通过方法触达字段」计；
+# 真正消除要改帧协议把 note 并入帧返回值，代价大于收益。
+field-leak umaai::protocol::channel::FileChannel::notes

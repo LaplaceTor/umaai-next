@@ -55,6 +55,12 @@ impl DecisionRecord {
         }
     }
 
+    /// 候选数量（无候选为 0）；宿主展示用，不暴露候选结构本身
+    #[must_use]
+    pub fn candidate_count(&self) -> usize {
+        self.candidates.len()
+    }
+
     /// 是否至少有一个候选带搜索评分（决定能否算运气分）
     pub fn has_scores(&self) -> bool {
         self.candidates.iter().any(|c| c.score.is_some())

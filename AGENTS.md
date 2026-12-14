@@ -18,7 +18,7 @@
 ## 编码、测试与工具纪律
 
 - **Rust 规范**：`Result` 优先（非测试与非临时代码禁用 `unwrap` / `panic`，越界直接报错）；固定结构建新类型；新增公开 API 须配只描述当前行为与契约的 `rustdoc`（简短，不挂历史修改）；`Deref` 底座公开方法不得与契约 trait 同名。
-- **测试规范**：单元测试内联 `assert`；集成测试经 `Checker` / `Checks` 返回 `Result`；Release 档跑 test 与 binary；测试与验收闭环须一并运行 `deslop-please`。
+- **测试规范**：单元测试内联 `assert`；集成测试经 `Checker` / `Checks` 返回 `Result`；Release 档跑 test 与 binary；测试与验收闭环须一并运行 `deslop-please --allow .deslop-please.allow`（存量底座/数据访问面在 allow 清单里，只减不增）。
 - **架构检查（`deslop-please`）**：与 `cargo` 共用 `target/` 锁，顺序执行；报错须从第一性原理整体修复（以深模块与窄接口隐藏复杂度，而非机械挪动绕过）：
   - `module-cycle` / `tangle`：厘清目标抽象分层与各模块归属。
   - `field-leak` / `shallow-module`：审视字段与函数的存在意义及调用模式，整体收口为窄接口而非逐点修补。

@@ -139,13 +139,13 @@ impl<W: Write> PrintFrontend<W> {
     fn decision_line(&self, rec: &DecisionRecord) -> String {
         let arrow = self.styler.paint(Tone::Accent, "→");
         let kind = self.styler.paint(Tone::Muted, &rec.kind);
-        if rec.candidates.is_empty() {
+        if rec.candidate_count() == 0 {
             format!("    {arrow} [{kind}] {}", rec.action_desc)
         } else {
             format!(
                 "    {arrow} [{kind}] {}（候选 {}）",
                 rec.action_desc,
-                rec.candidates.len()
+                rec.candidate_count()
             )
         }
     }

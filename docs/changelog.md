@@ -3,6 +3,7 @@
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
 ## 2026-12-14
+- deslop 口径：仓根新增 `.deslop-please.allow`（36 条底座状态与只读数据访问面 + `FileChannel::notes`），CI 的 deslop 步骤改 `--allow .deslop-please.allow` + `continue-on-error: true`（2026-12-14 拍板「即使 deslop 出错也能通过」）；`DecisionRecord` 加 `candidate_count()` 消除 `candidates` 字段泄漏；实测 45 → 7（剩 4 module-cycle + 2 tangle + 1 shallow-module）
 - `RiskConfig` 补 `serde::Deserialize` 与 `#[serde(default, deny_unknown_fields)]`，与 `P90Config` 的配置契约一致；补缺省/未知键反序列化单测
 - `umasim` 的 `BasicGame` 维持默认编入：端到端 2 个用例实测 0.16s、引用集中在搜索内核单测，feature 门控无收益；决策与触发条件写进 `Cargo.toml` feature 段注释
 - 模板在线闭环落地：`ScenarioGame::from_frame` 只接引擎通用段（剧本专属阶段 / 人头 / 检查点留 stub 边界），`scenario-ai::decide_frame` 串起帧 → 还原 → 样例训练员 → 信封，`scenario-cli` 的 `online` 改真实决策并新增 `search` 子命令；新增 `scenario-core::search::search_example`（`FlatSearch` + 默认 Race）；模板 ARCHITECTURE / README / todo 同步

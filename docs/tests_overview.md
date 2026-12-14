@@ -20,7 +20,7 @@
 ```powershell
 # 全量测试与架构检查（Release + offline 为项目约定）
 cargo test --workspace --release --offline
-deslop-please
+deslop-please --allow .deslop-please.allow
 
 # 仅列用例清单 / 跑默认跳过项（如真 watcher、真通道、ignored doctest）
 cargo test --workspace --release --offline -- --list
