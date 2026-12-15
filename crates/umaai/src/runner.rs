@@ -8,36 +8,13 @@
 use anyhow::{Context, Result};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use serde::{Deserialize, Serialize};
 use umaai_core::Data;
 use umasim::game::{Game, Trainer};
 
 use crate::config::Config;
 use crate::decision::DecisionSource;
 use crate::frontend::{ErrorEvent, ErrorKind, Frontend, GameStart, RunStart, StageCtx, UmaStatus};
-
-/// 一局终局汇总
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Summary {
-    /// 终局评分（`Uma::calc_score`）
-    pub score: i32,
-    /// 终局 PT（含 Hint 折算，评分口径）
-    pub pt: i32,
-    /// 终局剩余技能点（不折算 Hint）
-    pub skill_pt: i32,
-    /// 终局总 Hint 等级
-    pub total_hints: i32,
-    /// 评分档次名（查静态数据的分界表）
-    pub rank: String,
-    /// 终局五维
-    pub five_status: [i32; 5],
-    /// 终局回合（0 基）
-    pub turn: i32,
-    /// 走过的阶段数
-    pub stages: usize,
-    /// 捕获到的决策数
-    pub decisions: usize,
-}
+pub use crate::summary::Summary;
 
 /// 运行器：持配置、随机流、前端与计数
 pub struct Runner<'a> {

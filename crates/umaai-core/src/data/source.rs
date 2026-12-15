@@ -16,6 +16,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{UmaError, UmaResult};
 
+/// 清单文件名（与 `manifest.json` 一致）
+pub const MANIFEST_NAME: &str = "manifest.json";
+
 /// 数据根内的固定项（5 张静态表 + 清单）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
@@ -38,7 +41,7 @@ impl DataFile {
     /// 对应的文件名（目录来源取文件、错误定位用）
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Manifest => super::manifest::MANIFEST_NAME,
+            Self::Manifest => MANIFEST_NAME,
             Self::Uma => "umaDB.json",
             Self::Card => "cardDB.json",
             Self::Text => "text_data_dict.json",

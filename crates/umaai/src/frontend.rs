@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use umasim::game::StageId;
 
 use crate::decision::DecisionRecord;
-use crate::runner::Summary;
+use crate::summary::Summary;
 
 /// 运行开始时的上下文
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

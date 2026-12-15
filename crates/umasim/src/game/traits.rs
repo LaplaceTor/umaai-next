@@ -650,6 +650,22 @@ pub trait Game: Clone + TrainingValueSource {
     }
 }
 
+/// 支援卡效果计算的契约侧实现（与 `Game` 同模块，避免 `support_card` 反向依赖契约；见 ADR-0008）。
+impl SupportCard {
+    /// 计算支援卡当前 buff（基础面板 + 已触发的 unique_effect 词条）
+    ///
+    /// 每次从面板与当前羁绊/训练位重新计算，不读写 `effect` 缓存：
+    /// 训练预览、结算与灵感判定各自按调用时的羁绊取值。
+    pub fn calc_training_effect<G: Game>(&self, game: &G, train: i32) -> CardTrainingEffect {
+        let mut ret = self.calc_threshold_effect(game.deck());
+        if self.data.unique_effect_type == 13 && game.shining_count(train as usize) > 0 {
+            let param = &self.data.unique_effect_param;
+            ret.add_effect_line(param[1], param[2]);
+        }
+        ret
+    }
+}
+
 /// 决策侧契约：训练员在动作与事件选项间选择
 pub trait Trainer<G: Game> {
     /// 选择动作

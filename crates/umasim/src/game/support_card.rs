@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 use umaai_core::gamedata::{CardValue, SupportCardData};
 use umaai_core::{Array6, AttributeArray, Data};
 
-use crate::game::Game;
-
 /// 局中带入计算的支援卡属性。其他不变的属性从数据表里取
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardTrainingEffect {
@@ -227,19 +225,6 @@ impl SupportCard {
             effect_state: HashMap::new(),
             total_hints: 0,
         })
-    }
-
-    /// 计算支援卡当前 buff（基础面板 + 已触发的 unique_effect 词条）
-    ///
-    /// 每次从面板与当前羁绊/训练位重新计算，不读写 `effect` 缓存：
-    /// 训练预览、结算与灵感判定各自按调用时的羁绊取值。
-    pub fn calc_training_effect<G: Game>(&self, game: &G, train: i32) -> CardTrainingEffect {
-        let mut ret = self.calc_threshold_effect(game.deck());
-        if self.data.unique_effect_type == 13 && game.shining_count(train as usize) > 0 {
-            let param = &self.data.unique_effect_param;
-            ret.add_effect_line(param[1], param[2]);
-        }
-        ret
     }
 
     /// 阈值固有：面板 + 与训练位/闪彩无关的固有（type 0 / 1·2 / 20 / 21）

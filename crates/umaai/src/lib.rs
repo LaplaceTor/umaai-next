@@ -13,6 +13,7 @@ pub mod decision;
 pub mod frontend;
 pub mod protocol;
 pub mod runner;
+pub mod summary;
 
 pub use config::Config;
 pub use decision::{Candidate, DecisionRecord, DecisionSource};
@@ -23,4 +24,5 @@ pub use protocol::{
 };
 #[cfg(feature = "file-channel")]
 pub use protocol::{FileChannel, FrameSource, resolve_live_root};
-pub use runner::{Runner, Summary};
+pub use runner::Runner;
+pub use summary::Summary;

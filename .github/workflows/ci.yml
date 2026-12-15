@@ -74,7 +74,7 @@ jobs:
         run: cargo binstall -y deslop-please
 
       # 底座状态与只读数据访问面走仓根 allow 清单（2026-12-14 拍板）；
-      # 剩 4 module-cycle + 2 tangle + 1 shallow-module 结构债未收敛，暂设为仅告警
+      # 剩 2 tangle + 1 shallow-module 结构债未收敛（module-cycle 已清零），暂设为仅告警
       - name: deslop-please
         continue-on-error: true
         run: deslop-please --allow .deslop-please.allow

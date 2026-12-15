@@ -88,16 +88,16 @@ impl Display for BasicAction {
 impl ActionEnum for BasicAction {
     type Game = BasicGame;
 
-    // Train 需要在当前类型里实现，其他操作可以使用 BaseAction 里的默认的实现
+    // Train 需要在当前类型里实现，其他操作可以使用 BaseAction 的对底座变换
     fn apply(&self, game: &mut Self::Game, rng: &mut impl Rng) -> Result<()> {
         match &self.0 {
             BaseAction::Train(train) => self.do_train(game, *train as usize, rng),
-            _ => self.0.apply(&mut game.base, rng),
+            _ => self.0.apply_to_base(&mut game.base, rng),
         }
     }
 
     fn as_base_action(&self) -> Option<BaseAction> {
-        self.0.as_base_action()
+        Some(self.0.clone())
     }
 }
 

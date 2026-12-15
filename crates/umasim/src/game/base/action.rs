@@ -1,46 +1,14 @@
-//! 基础动作（`BaseAction`）：对 [`BaseGame`] 的通用变换
-
-use std::fmt::Display;
+//! 基础动作（`BaseAction`）：对 [`BaseGame`] 的通用变换（类型定义在 `game/action.rs`）
 
 use anyhow::{Result, anyhow};
 use rand::Rng;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use umaai_core::gamedata::ActionValue;
 use umaai_core::{Data, Ill};
 
 use super::BaseGame;
 use crate::game::ActionEnum;
-
-/// 基础动作枚举（剧本动作的公共子集）
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum BaseAction {
-    /// 训练
-    Train(i32),
-    /// 比赛
-    Race,
-    /// 休息
-    Sleep,
-    /// 友人出行
-    FriendOuting,
-    /// 普通出行
-    NormalOuting,
-    /// 治病
-    Clinic,
-}
-
-impl Display for BaseAction {
-    /// 稳定标识（不读静态数据；人读文案由呈现层映射）
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BaseAction::Train(x) => write!(f, "Train({x})"),
-            BaseAction::Race => write!(f, "Race"),
-            BaseAction::Sleep => write!(f, "Sleep"),
-            BaseAction::FriendOuting => write!(f, "FriendOuting"),
-            BaseAction::NormalOuting => write!(f, "NormalOuting"),
-            BaseAction::Clinic => write!(f, "Clinic"),
-        }
-    }
-}
+pub use crate::game::action::BaseAction;
 
 // 具体的操作都是 &mut BaseGame -> Result<()> 的映射。
 // 在具体剧本类型中可以直接调用 BaseAction 的方法得到 BaseGame 部分的变换；
@@ -132,11 +100,12 @@ impl BaseAction {
     }
 }
 
-/// 实现基础动作对基础游戏状态的变换，作为实际剧本动作的一部分
-impl ActionEnum for BaseAction {
-    type Game = BaseGame;
-
-    fn apply(&self, game: &mut Self::Game, rng: &mut impl Rng) -> Result<()> {
+/// 对底座局面的非训练基础动作变换（`Train` 由具体动作类型实现）
+///
+/// 取代原 `impl ActionEnum for BaseAction`：`BaseAction` 只作底座动作原语，不再实现剧本动作契约。
+impl BaseAction {
+    /// 对 `BaseGame` 执行非训练基础动作；`Train` 返回错误（需由具体动作实现）
+    pub fn apply_to_base(&self, game: &mut BaseGame, rng: &mut impl Rng) -> Result<()> {
         match self {
             BaseAction::Train(_) => Err(anyhow!("BaseGame没有实现训练，需要在具体类型中重新实现")),
             BaseAction::Race => BaseAction::do_race(game, rng),
@@ -145,10 +114,6 @@ impl ActionEnum for BaseAction {
             BaseAction::NormalOuting => BaseAction::do_normal_outing(game, rng),
             BaseAction::Clinic => BaseAction::do_clinic(game, rng),
         }
-    }
-
-    fn as_base_action(&self) -> Option<BaseAction> {
-        Some(self.clone())
     }
 }
 

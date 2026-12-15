@@ -2,6 +2,10 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2026-12-15
+- deslop module-cycle 收敛（用户 2026-12-15 拍板 `data→gamedata`、manifest/source、frontend/runner 按推荐做）：①`ActionValue` 的 `Display`/`axis_name`（含测试）从 `gamedata/event.rs` 移到 `data/format.rs`，gamedata 保持纯 DTO（`data→gamedata` 单向）；②`MANIFEST_NAME` 定义移到 `data/source.rs`（与 `DataFile` 同处），`data/manifest.rs` 保留 `pub use` 兼容旧路径；③`Summary` 从 `umaai/runner.rs` 移到 `umaai/summary.rs`，`umaai::Summary` 与 `umaai::runner::Summary` 路径保持；三处公开行为与路径等价，模板源码零改动；实测 deslop 7 → 4（剩 `umasim::game` 契约环 + 2 tangle + 1 shallow-module）
+- `SupportCard::calc_training_effect` 零下游改动归位（ADR-0008）：`impl SupportCard` 的该方法从 `game/support_card.rs` 移到契约侧 `game/traits.rs`，签名/行为/调用点不变，`support_card → traits` 边消除；module-cycle 收缩为 `traits ↔ base`（`ActionEnum::as_base_action` 返回 `BaseAction` + base 实现契约，待后续拍板）；备选（显式参数化 / `CardTrainingContext` blanket）与 `as_base_action` 去留记入 ADR-0008；deslop 维持 4 条
+- 契约环 A2（ADR-0009）：`BaseAction` 枚举类型（含 `Display` 序列化）移到契约侧叶子模块 `game/action.rs`，`do_*` 与新增 inherent `apply_to_base` 留在 `game/base/action.rs`，`game::BaseAction` / `game::base::BaseAction` 路径 re-export 保持；删除 `impl ActionEnum for BaseAction`，`BasicAction::apply` 改调 `apply_to_base`、`as_base_action` 改 `Some(self.0.clone())`；`BaseAction` 不再实现动作契约（下游零改动）；deslop 4 → 3（module-cycle 清零，剩 2 tangle + 1 shallow-module）
 ## 2026-12-14
 - deslop 口径：仓根新增 `.deslop-please.allow`（36 条底座状态与只读数据访问面 + `FileChannel::notes`），CI 的 deslop 步骤改 `--allow .deslop-please.allow` + `continue-on-error: true`（2026-12-14 拍板「即使 deslop 出错也能通过」）；`DecisionRecord` 加 `candidate_count()` 消除 `candidates` 字段泄漏；实测 45 → 7（剩 4 module-cycle + 2 tangle + 1 shallow-module）
 - `RiskConfig` 补 `serde::Deserialize` 与 `#[serde(default, deny_unknown_fields)]`，与 `P90Config` 的配置契约一致；补缺省/未知键反序列化单测

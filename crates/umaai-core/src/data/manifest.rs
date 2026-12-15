@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::source::{DataFile, DataSource, DirSource};
 use crate::{UmaError, UmaResult};
 
-/// 清单文件名
-pub const MANIFEST_NAME: &str = "manifest.json";
+pub use super::source::MANIFEST_NAME;
 
 /// 程序期望的数据 schema 版本；与数据不一致时启动即报错
 pub const SCHEMA_VERSION: u32 = 1;

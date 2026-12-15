@@ -3,6 +3,7 @@
 //! 阶段标识 / 训练人头类型 / 友人状态系列，被各剧本 `Game` 实现共用；
 //! 具体剧本类型与阶段机不在此层（见方案 v2 §3 层界）。
 
+pub mod action;
 pub mod base;
 pub mod inherit;
 pub mod stage;

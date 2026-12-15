@@ -7,6 +7,7 @@
 //! 自由比赛掩码依赖「比赛等级表」（用户可调，属配置层），故不在载入时计算，
 //! 由 `umasim` 在配置就绪后补算。
 
+mod format;
 pub mod manifest;
 pub mod source;
 pub mod validate;

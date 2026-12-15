@@ -27,9 +27,9 @@ umaai-update（零引擎依赖，独立于上述依赖链）
 
 ## 3. 各 Crate 与关键落点
 
-- **`crates/umaai-core`**：`rng.rs`（无状态流 + 三流原语）、`array.rs`、`crn.rs`、`stats.rs`、`score.rs`、`flags.rs`、`race_mask.rs`、`race_grades.rs`（比赛等级表按适性合并）、`diag.rs`、`error.rs`、`testing.rs`、`data/`（`DataSource` 抽象：`DirSource` / `MemorySource` + `manifest` 校验）、`gamedata/`（静态表纯 schema/DTO）。
-- **`crates/umasim`**：`game/`（`Game` / `Person` / `ActionEnum` / `TrainingValueSource` / `Trainer` 契约、`StageId`、`Uma`、`SupportCard`、`InheritInfo`）与 `game/base/`（`BaseGame`、`BasePerson`、`BaseAction`、`BasicGame`、`BasicStage`）；`search/`（`FlatSearch`、`FlatSearchGame`、`SearchConfig`、`ActionResult`、`SearchOutput`、`TerminalRecord`）；`luck.rs`（零漂移运气追踪与 P90 重开决策，纯计算）；`trainer/`（参考训练员）。
-- **`crates/umaai`**：`config/`（`Config` 与 `OverlayConfig` 覆盖层）、`runner.rs`、`frontend.rs`、`decision.rs`、`protocol/`（通用段 / 事件段 / 终局帧 / `channel` 帧通道与 `FrameSource`、`ReplaySource` 帧来源）。
+- **`crates/umaai-core`**：`rng.rs`（无状态流 + 三流原语）、`array.rs`、`crn.rs`、`stats.rs`、`score.rs`、`flags.rs`、`race_mask.rs`、`race_grades.rs`（比赛等级表按适性合并）、`diag.rs`、`error.rs`、`testing.rs`、`data/`（`DataSource` 抽象：`DirSource` / `MemorySource` + `manifest` 校验；`format.rs` 放依赖静态数据的 `ActionValue` 纯文本摘要）、`gamedata/`（静态表纯 schema/DTO）。
+- **`crates/umasim`**：`game/`（`Game` / `Person` / `ActionEnum` / `TrainingValueSource` / `Trainer` 契约、`StageId`、`Uma`、`SupportCard`、`InheritInfo`、`action.rs` 的 `BaseAction` 类型）与 `game/base/`（`BaseGame`、`BasePerson`、`BaseAction` 的 `do_*` / `apply_to_base` 变换、`BasicGame`、`BasicStage`）；`search/`（`FlatSearch`、`FlatSearchGame`、`SearchConfig`、`ActionResult`、`SearchOutput`、`TerminalRecord`）；`luck.rs`（零漂移运气追踪与 P90 重开决策，纯计算）；`trainer/`（参考训练员）。
+- **`crates/umaai`**：`config/`（`Config` 与 `OverlayConfig` 覆盖层）、`runner.rs`、`frontend.rs`、`summary.rs`（终局 `Summary` 纯值协议）、`decision.rs`、`protocol/`（通用段 / 事件段 / 终局帧 / `channel` 帧通道与 `FrameSource`、`ReplaySource` 帧来源）。
 - **`crates/umaai-cli`**：`frontend.rs`（`PrintFrontend`）、`logging.rs`（`StderrLogger`）、`render/`（`term` / `style` / `explain` / `panel` / `table`）；无 bin，`umasim` 只作单测依赖。
 - **`crates/umaai-tests`**：`lib.rs`（`Checker` 与 `testing` 夹具）、`baseline.rs`（基线模型 / 跑法 / 比对 / 读写）、`baselines/*.json`（L4 基线）、`tests/`（端到端与基线回归）。
 - **`crates/umaai-update`**：`channel.rs`、`manifest.rs`、`transport.rs`、`updater.rs`、`hash.rs`、`error.rs`、`testing.rs`（`TestTransport`）。
