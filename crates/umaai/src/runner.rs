@@ -143,7 +143,7 @@ impl<'a> Runner<'a> {
     /// 终局汇总（评分口径取静态数据的分界表）
     fn summarize<G: Game>(&self, game: &G) -> Result<Summary> {
         let uma = game.uma();
-        let score = uma.calc_score()?;
+        let score = game.calc_score()?;
         Ok(Summary {
             score,
             pt: uma.total_pt()?,

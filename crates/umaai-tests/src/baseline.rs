@@ -355,7 +355,7 @@ fn seed_sweep(input: &Input) -> Result<Facts> {
     let mut scores = Vec::with_capacity(input.runs as usize);
     for i in 0..input.runs {
         let game = run_full(input.newgame()?, input.seed + u64::from(i))?;
-        scores.push(game.uma().calc_score()?);
+        scores.push(game.calc_score()?);
     }
     let sum: i64 = scores.iter().map(|s| i64::from(*s)).sum();
     let min = scores.iter().copied().min().unwrap_or(0);
@@ -495,7 +495,7 @@ fn final_facts(game: &BasicGame) -> Result<Facts> {
     let uma = game.uma();
     Ok(BTreeMap::from([
         ("uma_id".to_string(), json!(uma.uma_id)),
-        ("score".to_string(), json!(uma.calc_score()?)),
+        ("score".to_string(), json!(game.calc_score()?)),
         ("pt".to_string(), json!(uma.total_pt()?)),
         ("skill_score".to_string(), json!(uma.skill_score)),
         ("five_status".to_string(), json!(uma.five_status.to_vec())),
