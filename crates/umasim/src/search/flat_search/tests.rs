@@ -587,7 +587,7 @@ fn race_risk_lambda_zero_matches_mean() -> Result<()> {
     Ok(())
 }
 
-/// 层1：复现剧本场景——劣势候选首轮淘汰、高右尾候选存活并在终局翻选
+/// 层1：复现剧本场景——首轮尾样本不足跳过淘汰、劣势候选在 n=128 淘汰、高右尾候选存活并在终局翻选
 #[test]
 fn race_risk_protects_right_tail_and_flips() -> Result<()> {
     let _serial = serial();
@@ -630,8 +630,8 @@ fn race_risk_protects_right_tail_and_flips() -> Result<()> {
     })?;
     assert_eq!(
         out.action_results[2].count(),
-        RACE_INIT_N as u32,
-        "劣势候选应在首轮淘汰"
+        128,
+        "α=0.15 时首轮 n=64 尾样本不足 16 跳过淘汰，劣势候选应在 n=128 淘汰"
     );
     assert_eq!(out.action_results[0].count(), 256, "均值头名应存活至满额");
     assert_eq!(out.action_results[1].count(), 256, "高右尾候选应存活至终局");
@@ -639,7 +639,7 @@ fn race_risk_protects_right_tail_and_flips() -> Result<()> {
     Ok(())
 }
 
-/// 层1：均值显著落后但右尾极高的候选靠 D-ARC 保护存活（否则会被 z 检验淘汰）
+/// 层1：均值显著落后但右尾极高的候选在 IF 配对 J-Race 下胜出并在 n=128 早停
 #[test]
 fn race_risk_protection_keeps_significantly_behind_tail() -> Result<()> {
     let _serial = serial();
@@ -682,9 +682,11 @@ fn race_risk_protection_keeps_significantly_behind_tail() -> Result<()> {
     })?;
     assert_eq!(
         out.action_results[1].count(),
-        256,
-        "均值差 240 > z×se 会被淘汰，只有 D-ARC 保护能让它存活"
+        128,
+        "J 头名在 n=128 满足尾样本门槛后应以显著正 J 差淘汰对手并早停"
     );
+    assert_eq!(out.action_results[0].count(), 128, "均值头名应于 n=128 被 J 头名淘汰");
+    assert_eq!(out.action_results[2].count(), 128, "劣势候选应于 n=128 被淘汰");
     assert_eq!(out.best_action_idx, 1, "终局应翻选高右尾候选");
     Ok(())
 }
