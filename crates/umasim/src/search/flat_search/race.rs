@@ -254,7 +254,9 @@ where
             }
             match active_risk {
                 Some((cfg, ctx, lambda)) if cfg.mu == 0.0 => {
-                    if let Some(picks) = self.rank_risk(leader, cfg, &ctx)
+                    // 配对数不超过 n_planned：尾样本必然不足时本轮注定不淘汰，跳过排序与影响函数计算
+                    if cfg.alpha * (self.n_planned as f64) >= RACE_MIN_TAIL_SAMPLES
+                        && let Some(picks) = self.rank_risk(leader, cfg, &ctx)
                         && let Some(top) = picks.first()
                     {
                         self.eliminate_by_if_objective(top.index, cfg.alpha, lambda);
