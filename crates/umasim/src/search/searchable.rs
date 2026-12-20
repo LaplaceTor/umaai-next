@@ -81,10 +81,10 @@ where
 
     /// 当前局面的搜索评分（单轴排序口径）
     ///
-    /// 默认口径：`skill + pt × pt_favor_rate + 五维`，其中 `pt` 已含 PT 折算系数；
-    /// `pt_favor_rate = 1.0` 即不偏 PT 的原评分。口径不同的剧本可覆盖本方法。
+    /// 默认口径：基于 [`Game::score_parts`] 的 `skill + pt × pt_favor_rate + 五维`，其中 `pt` 已含 PT 折算系数；
+    /// `pt_favor_rate = 1.0` 即不偏 PT 的原评分，与终局 [`Game::calc_score`] 同源。口径不同的剧本可覆盖本方法。
     fn search_score(&self, pt_favor_rate: f64) -> Result<f64> {
-        let parts = self.uma().score_parts()?;
+        let parts = self.score_parts()?;
         let pt = (parts.pt as f32 * pt_favor_rate as f32) as i32;
         Ok((parts.skill + pt + parts.five_status.iter().sum::<i32>()) as f64)
     }
