@@ -185,12 +185,16 @@ fn effective_delta(cfg: &RiskConfig, sigma_rem: Option<f64>) -> f64 {
     }
 }
 
-/// 计算右尾条件期望 UC VaR（边界样本按剩余质量线性加权）
+/// 计算右尾条件期望 UC VaR 及对应的经验上 α 分位阈值 q̂
 ///
-/// 这不是普通分位：按样本降序累计 α 比例的质量，边界样本只取剩余那一部分。
-fn ucvar_alpha(samples: &[f64], alpha: f64, mean: f64) -> f64 {
-    if alpha >= 1.0 || samples.len() <= 1 {
-        return mean;
+/// 这不是普通分位：按样本降序累计 α 比例的质量，边界样本只取剩余那一部分；
+/// `q̂` 取降序第 `⌊α·n⌋` 项，使 Rockafellar-Uryasev 影响函数虚拟样本
+/// `ψ_i = (1 - λ) z_i + λ (q̂ + max(z_i - q̂, 0) / α)` 的样本均值精确等于
+/// `(1 - λ) mean + λ ucvar`。
+fn var_and_ucvar(samples: &[f64], alpha: f64, mean: f64) -> (f64, f64) {
+    if !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 || samples.len() <= 1 {
+        let q_hat = samples.first().copied().unwrap_or(mean);
+        return (q_hat, mean);
     }
     let n = samples.len();
     // 只取降序前 ceil(α·n)+1 个：边界样本之后的样本权重为 0，全量排序是白做
@@ -210,7 +214,114 @@ fn ucvar_alpha(samples: &[f64], alpha: f64, mean: f64) -> f64 {
         weighted_sum += value * weight;
         remaining -= weight;
     }
-    weighted_sum / alpha
+    let q_idx = ((alpha * n as f64).floor() as usize).min(n - 1);
+    (sorted[q_idx], weighted_sum / alpha)
+}
+
+/// 计算右尾条件期望 UC VaR（边界样本按剩余质量线性加权）
+fn ucvar_alpha(samples: &[f64], alpha: f64, mean: f64) -> f64 {
+    var_and_ucvar(samples, alpha, mean).1
+}
+
+/// 是否启用右尾影响函数（`λ = 0` 或 `α >= 1` 退化为纯均值 `ψ_i = z_i`）
+#[inline]
+fn uses_tail_influence(alpha: f64, lambda: f64) -> bool {
+    lambda.is_finite() && lambda > 0.0 && alpha.is_finite() && alpha > 0.0 && alpha < 1.0
+}
+
+/// 单条样本的 Rockafellar-Uryasev 影响函数虚拟值
+#[inline]
+fn influence_value(z: f64, q_hat: f64, alpha: f64, lambda: f64) -> f64 {
+    (1.0 - lambda) * z + lambda * (q_hat + (z - q_hat).max(0.0) / alpha)
+}
+
+/// 计算样本切片的均值与标准误（两遍法，无偏 `n - 1` 样本方差）
+fn mean_and_se(values: &[f64]) -> (f64, f64) {
+    let n = values.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let mean = values.iter().sum::<f64>() / n as f64;
+    if n == 1 {
+        return (mean, 0.0);
+    }
+    let ss: f64 = values.iter().map(|&v| (v - mean) * (v - mean)).sum();
+    let se = (ss / ((n - 1) as f64 * n as f64)).max(0.0).sqrt();
+    (mean, se)
+}
+
+/// 在共同有效且有限的 CRN 槽位上，用影响函数估计综合目标差分 `J(a) - J(b)` 及标准误
+///
+/// 仅统计 `row_a` 与 `row_b` 同槽位均为 `Some` 且有限的样本对；配对数 `< 2` 时返回
+/// `(pair_count, 0.0, 0.0)`。当 `λ > 0` 且 `α < 1` 时，对两条配对序列分别构造
+/// Rockafellar-Uryasev 影响函数虚拟样本并求配对差分 `d_i = ψ_a[i] - ψ_b[i]` 的均值与
+/// 标准误；当 `λ == 0` 或 `α >= 1` 时退化为 `ψ_i = z_i`（与纯均值配对差分等价）。
+#[must_use]
+pub fn paired_objective_diff(
+    row_a: &[Option<f64>],
+    row_b: &[Option<f64>],
+    alpha: f64,
+    lambda: f64,
+) -> (usize, f64, f64) {
+    let mut a_vals = Vec::new();
+    let mut b_vals = Vec::new();
+    for (va, vb) in row_a.iter().zip(row_b.iter()) {
+        if let (Some(a), Some(b)) = (*va, *vb)
+            && a.is_finite()
+            && b.is_finite()
+        {
+            a_vals.push(a);
+            b_vals.push(b);
+        }
+    }
+    let pair_count = a_vals.len();
+    if pair_count < 2 {
+        return (pair_count, 0.0, 0.0);
+    }
+    let diffs: Vec<f64> = if uses_tail_influence(alpha, lambda) {
+        let mean_a = a_vals.iter().sum::<f64>() / pair_count as f64;
+        let mean_b = b_vals.iter().sum::<f64>() / pair_count as f64;
+        let (q_a, _) = var_and_ucvar(&a_vals, alpha, mean_a);
+        let (q_b, _) = var_and_ucvar(&b_vals, alpha, mean_b);
+        a_vals
+            .iter()
+            .zip(b_vals.iter())
+            .map(|(&a, &b)| influence_value(a, q_a, alpha, lambda) - influence_value(b, q_b, alpha, lambda))
+            .collect()
+    } else {
+        a_vals.iter().zip(b_vals.iter()).map(|(&a, &b)| a - b).collect()
+    };
+    let (mean_d, se_if) = mean_and_se(&diffs);
+    (pair_count, mean_d, se_if)
+}
+
+/// 估计单条样本序列的综合目标值 `J = (1 - λ) Mean + λ UCVaR_α` 及影响函数标准误
+///
+/// 过滤非有限样本后，空输入返回 `None`，单样本返回 `Some((1, z0, 0.0))`；其余返回
+/// `Some((n, mean_psi, se_if))`，其中 `mean_psi` 等于 `(1 - λ) Mean + λ UCVaR_α`，
+/// `se_if` 基于影响函数虚拟样本的无偏 `n - 1` 样本方差计算。
+#[must_use]
+pub fn objective_estimate_with_se(samples: &[f64], alpha: f64, lambda: f64) -> Option<(usize, f64, f64)> {
+    let finite: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    let n = finite.len();
+    if n == 0 {
+        return None;
+    }
+    if n == 1 {
+        return Some((1, finite[0], 0.0));
+    }
+    let (mean_psi, se_if) = if uses_tail_influence(alpha, lambda) {
+        let mean = finite.iter().sum::<f64>() / n as f64;
+        let (q_hat, _) = var_and_ucvar(&finite, alpha, mean);
+        let psi: Vec<f64> = finite
+            .iter()
+            .map(|&z| influence_value(z, q_hat, alpha, lambda))
+            .collect();
+        mean_and_se(&psi)
+    } else {
+        mean_and_se(&finite)
+    };
+    Some((n, mean_psi, se_if))
 }
 
 /// 计算候选相对基准动作在 CRN 配对交集上的差分中位数损失
@@ -728,5 +839,145 @@ mod tests {
             }
         }
         assert!(checked >= 300, "λ=0 样本太少：{checked}");
+    }
+
+    /// 影响函数虚拟样本均值与 `(1 - λ) Mean + λ UCVaR` 精确恒等（含整数/非整数 α·n 与并列值）
+    #[test]
+    fn influence_function_mean_equals_objective_identity() {
+        let datasets: &[Vec<f64>] = &[
+            (0..64).map(|i| 80_000.0 + ((i * 37) % 100) as f64 * 25.0).collect(),
+            (0..20).map(|i| 1000.0 + (i as f64) * 10.0).collect(),
+            vec![100.0, 200.0, 200.0, 300.0, 500.0, 500.0, 500.0, 900.0],
+            (0..100).map(|i| ((i * 53) % 97) as f64 * 11.5).collect(),
+        ];
+        for samples in datasets {
+            let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+            for &alpha in &[0.07, 0.15, 0.25, 0.29, 0.5, 1.0] {
+                let ucvar = ucvar_alpha(samples, alpha, mean);
+                for &lambda in &[0.0, 0.2, 0.35, 1.0] {
+                    let expected = (1.0 - lambda) * mean + lambda * ucvar;
+                    let (n, est, se) =
+                        objective_estimate_with_se(samples, alpha, lambda).expect("非空有限样本应返回估计");
+                    assert_eq!(n, samples.len());
+                    assert!(
+                        (est - expected).abs() < 1e-9 * expected.abs().max(1.0),
+                        "alpha={alpha} lambda={lambda} n={n}: est={est}, expected={expected}"
+                    );
+                    assert!(se.is_finite() && se >= 0.0);
+                }
+            }
+        }
+
+        // 配对差分均值也严格等于配对子集上的 J(a) - J(b)
+        let row_a: Vec<Option<f64>> = (0..64)
+            .map(|i| {
+                if i == 5 {
+                    None
+                } else {
+                    Some(84_000.0 + (i as f64) * 30.0)
+                }
+            })
+            .collect();
+        let row_b: Vec<Option<f64>> = (0..64)
+            .map(|i| {
+                if i == 11 {
+                    None
+                } else {
+                    let bonus = if i % 7 == 0 { 1500.0 } else { -100.0 };
+                    Some(84_000.0 + (i as f64) * 30.0 + bonus)
+                }
+            })
+            .collect();
+        let (pairs, mean_d, se_if) = paired_objective_diff(&row_a, &row_b, 0.15, 0.35);
+        assert_eq!(pairs, 62);
+        let a_paired: Vec<f64> = row_a
+            .iter()
+            .zip(row_b.iter())
+            .filter_map(|(a, b)| a.zip(*b).map(|(x, _)| x))
+            .collect();
+        let b_paired: Vec<f64> = row_a
+            .iter()
+            .zip(row_b.iter())
+            .filter_map(|(a, b)| a.zip(*b).map(|(_, y)| y))
+            .collect();
+        let (_, ja, _) = objective_estimate_with_se(&a_paired, 0.15, 0.35).expect("a 估计");
+        let (_, jb, _) = objective_estimate_with_se(&b_paired, 0.15, 0.35).expect("b 估计");
+        assert!((mean_d - (ja - jb)).abs() < 1e-9);
+        assert!(se_if.is_finite() && se_if > 0.0);
+    }
+
+    /// CRN 共因扰动下，配对影响函数标准误远小于非配对标准误且对共因平移不变
+    #[test]
+    fn paired_objective_diff_reduces_variance_under_crn_shock() {
+        let mut a = Vec::with_capacity(128);
+        let mut b = Vec::with_capacity(128);
+        for i in 0..128 {
+            // 大幅共因噪声（幅度 ±5000）与小幅动作差（~200）
+            let shock = (((i * 73 + 19) % 100) as f64 - 50.0) * 100.0;
+            let extra = if i % 10 == 0 { 400.0 } else { 150.0 };
+            a.push(Some(85_000.0 + shock + extra));
+            b.push(Some(85_000.0 + shock));
+        }
+        let (n, mean_d, se_paired) = paired_objective_diff(&a, &b, 0.15, 0.35);
+        assert_eq!(n, 128);
+        let a_raw: Vec<f64> = a.iter().flatten().copied().collect();
+        let b_raw: Vec<f64> = b.iter().flatten().copied().collect();
+        let (_, _, se_a) = objective_estimate_with_se(&a_raw, 0.15, 0.35).expect("a 估计");
+        let (_, _, se_b) = objective_estimate_with_se(&b_raw, 0.15, 0.35).expect("b 估计");
+        let se_unpaired = (se_a * se_a + se_b * se_b).sqrt();
+        assert!(
+            se_paired * 10.0 < se_unpaired,
+            "CRN 配对标准误 ({se_paired}) 应远小于非配对标准误 ({se_unpaired})"
+        );
+        assert!(mean_d > 0.0);
+
+        let shift = |row: &[Option<f64>]| -> Vec<Option<f64>> { row.iter().map(|v| v.map(|x| x + 12_345.0)).collect() };
+        let (_, mean_shifted, se_shifted) = paired_objective_diff(&shift(&a), &shift(&b), 0.15, 0.35);
+        assert!((mean_d - mean_shifted).abs() < 1e-9);
+        assert!((se_paired - se_shifted).abs() < 1e-9);
+    }
+
+    /// λ = 0 或 α = 1 时配对目标差分与纯均值配对差分等价，且配对数 < 2 返回零
+    #[test]
+    fn paired_objective_diff_zero_lambda_matches_mean_paired_diff() {
+        let a = vec![Some(100.0), Some(110.0), None, Some(120.0), Some(f64::NAN), Some(130.0)];
+        let b = vec![
+            Some(90.0),
+            Some(102.0),
+            Some(99.0),
+            Some(108.0),
+            Some(50.0),
+            Some(120.0),
+        ];
+        let (n_ref, mean_ref, se_ref) = crate::search::flat_search::race_paired_diff(&a, &b);
+        for (alpha, lambda) in [(0.15, 0.0), (1.0, 0.35)] {
+            let (n, mean, se) = paired_objective_diff(&a, &b, alpha, lambda);
+            assert_eq!(n, n_ref);
+            assert!((mean - mean_ref).abs() < 1e-12);
+            assert!((se - se_ref).abs() < 1e-12);
+        }
+        assert_eq!(
+            paired_objective_diff(&[Some(1.0)], &[Some(2.0)], 0.15, 0.35),
+            (1, 0.0, 0.0)
+        );
+        assert_eq!(paired_objective_diff(&[None], &[Some(2.0)], 0.15, 0.35), (0, 0.0, 0.0));
+    }
+
+    /// `objective_estimate_with_se` 覆盖空输入、非有限过滤、单样本与常量序列边界
+    #[test]
+    fn objective_estimate_with_se_edge_cases() {
+        assert_eq!(objective_estimate_with_se(&[], 0.15, 0.35), None);
+        assert_eq!(
+            objective_estimate_with_se(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY], 0.15, 0.35),
+            None
+        );
+        assert_eq!(
+            objective_estimate_with_se(&[f64::NAN, 42.5, f64::INFINITY], 0.15, 0.35),
+            Some((1, 42.5, 0.0))
+        );
+        let (n, mean, se) = objective_estimate_with_se(&[500.0; 16], 0.15, 0.35).expect("常量序列");
+        assert_eq!(n, 16);
+        assert!((mean - 500.0).abs() < 1e-12);
+        assert_eq!(se, 0.0);
     }
 }

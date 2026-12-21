@@ -12,6 +12,7 @@ use crate::search::terminal::{RolloutOutcome, TerminalRecord};
 
 pub(super) const RACE_INIT_N: usize = 64;
 const RACE_MIN_PAIRED: usize = 32;
+const RACE_MIN_TAIL_SAMPLES: f64 = 16.0;
 
 /// Race 首批采样结果，借用全部原始候选的统计；尚未执行显著性淘汰。
 #[derive(Debug)]
@@ -162,15 +163,17 @@ where
         }
         self.n_planned = next_target;
         self.alive.retain(|&idx| self.action_results[idx].count() > 0);
-        self.alive
-            .iter()
-            .copied()
-            .max_by(|&a, &b| {
-                self.action_results[a]
-                    .cmp_weighted_mean(&self.action_results[b], self.root.radical_factor)
-                    .then_with(|| b.cmp(&a))
-            })
+        self.best_mean_alive()
             .context("所有存活候选动作的 rollout 均失败，搜索结果不可用")
+    }
+
+    /// 按同轮存活集取加权均值头名的原始下标。
+    fn best_mean_alive(&self) -> Option<usize> {
+        self.alive.iter().copied().max_by(|&a, &b| {
+            self.action_results[a]
+                .cmp_weighted_mean(&self.action_results[b], self.root.radical_factor)
+                .then_with(|| b.cmp(&a))
+        })
     }
 
     /// 按同轮存活集求风险排序，并把结果映射回原候选下标。
@@ -187,6 +190,22 @@ where
             pick.index = self.alive[pick.index];
         }
         Some(picks)
+    }
+
+    /// 基于影响函数配对差分，以综合目标头名 `j_leader` 为基准执行淘汰（`μ == 0` 路径）。
+    fn eliminate_by_if_objective(&mut self, j_leader: usize, alpha: f64, lambda: f64) {
+        let z = race_z_threshold(self.n_planned);
+        self.alive.retain(|&idx| {
+            if idx == j_leader {
+                return true;
+            }
+            let (pair_count, mean_d, se_if) =
+                risk::paired_objective_diff(&self.ordered_scores[j_leader], &self.ordered_scores[idx], alpha, lambda);
+            !(pair_count >= RACE_MIN_PAIRED
+                && alpha * (pair_count as f64) >= RACE_MIN_TAIL_SAMPLES
+                && mean_d > 0.0
+                && mean_d >= z * se_if)
+        });
     }
 
     fn eliminate(&mut self, leader: usize, picks: Option<&[RiskPick]>) {
@@ -224,14 +243,38 @@ where
     }
 
     fn finish(mut self, mut leader: usize, risk: Option<(&RiskConfig, RiskContext)>) -> Result<RaceFinish<T::Stats>> {
-        let active_risk = risk.filter(|(cfg, ctx)| risk::effective_lambda(cfg, ctx.z_luck, ctx.gate) > 0.0);
+        let active_risk = risk.and_then(|(cfg, ctx)| {
+            let lambda = risk::effective_lambda(cfg, ctx.z_luck, ctx.gate);
+            (lambda > 0.0).then_some((cfg, ctx, lambda))
+        });
         loop {
             if self.alive.len() == 1 || self.n_planned >= self.target_n {
                 self.rounds.push(self.alive.clone());
                 break;
             }
-            let picks = active_risk.and_then(|(cfg, ctx)| self.rank_risk(leader, cfg, &ctx));
-            self.eliminate(leader, picks.as_deref());
+            match active_risk {
+                Some((cfg, ctx, lambda)) if cfg.mu == 0.0 => {
+                    // 配对数不超过 n_planned：尾样本必然不足时本轮注定不淘汰，跳过排序与影响函数计算
+                    if cfg.alpha * (self.n_planned as f64) >= RACE_MIN_TAIL_SAMPLES
+                        && let Some(picks) = self.rank_risk(leader, cfg, &ctx)
+                        && let Some(top) = picks.first()
+                    {
+                        self.eliminate_by_if_objective(top.index, cfg.alpha, lambda);
+                        if !self.alive.contains(&leader)
+                            && let Some(new_leader) = self.best_mean_alive()
+                        {
+                            leader = new_leader;
+                        }
+                    }
+                }
+                Some((cfg, ctx, _)) => {
+                    let picks = self.rank_risk(leader, cfg, &ctx);
+                    self.eliminate(leader, picks.as_deref());
+                }
+                None => {
+                    self.eliminate(leader, None);
+                }
+            }
             self.rounds.push(self.alive.clone());
             if self.alive.len() == 1 {
                 break;
@@ -273,5 +316,142 @@ where
             mean_best_action_idx: leader,
             risk_pick,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use anyhow::Result;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    use super::RACE_INIT_N;
+    use crate::game::base::basic::BasicGame;
+    use crate::search::config::{SearchConfig, SearchScheme};
+    use crate::search::flat_search::FlatSearch;
+    use crate::search::objective::{Objective, RiskConfig, RiskContext, RiskGate};
+    use crate::testutil;
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        testutil::SEARCH_SERIAL.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// 8 臂 CRN 右尾搏高臂：`λ > 0, μ = 0` 下首轮 n=64 因尾样本门槛跳过淘汰，
+    /// n=128 后淘汰劣势臂并选中低均值高右尾的 1 号臂。
+    #[test]
+    fn if_paired_j_race_preserves_right_tail_arm_at_64_and_selects_it() -> Result<()> {
+        let _serial = serial();
+        let game = testutil::basic_game()?;
+        let cfg = SearchConfig::default()
+            .with_search_n(256)
+            .with_scheme(SearchScheme::Race);
+        let risk = RiskConfig {
+            alpha: 0.15,
+            lambda_max: 0.5,
+            mu: 0.0,
+            ..RiskConfig::default()
+        };
+        let ctx = RiskContext {
+            z_luck: Some(2.5),
+            sigma_rem: Some(2000.0),
+            gate: RiskGate::default(),
+        };
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let mut rng = StdRng::seed_from_u64(9001);
+        let fs = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_probe(sink.clone())
+            .with_objective(Objective::Risk(risk))
+            .with_risk_context(ctx);
+        let out = fs.search_indices(&game, 8, &mut rng, |_g, idx, seed| {
+            let common = ((seed % 1000) as f64 - 500.0) * 4.0;
+            // Arm 0 稳健均值最高；Arm 1 均值略低但右尾 15% 极高（综合目标 J 胜出）；
+            // Arm 2..7 均值与右尾均显著落后。
+            let score = match idx {
+                0 => 85_000.0 + common,
+                1 => {
+                    let tail = if seed % 20 < 3 { 2000.0 } else { -400.0 };
+                    85_000.0 + common + tail
+                }
+                _ => 82_000.0 + common - (idx as f64) * 100.0,
+            };
+            Ok(score)
+        })?;
+
+        let probes = sink.lock().expect("探针锁");
+        assert_eq!(
+            probes[0].sh_rounds[0],
+            vec![0, 1, 2, 3, 4, 5, 6, 7],
+            "α=0.15 时 n=64 仅有 9.6 < 16 个尾样本，首轮不应淘汰任何候选"
+        );
+        assert_eq!(out.best_action_idx, 1, "终局应选中低均值高右尾的 1 号臂");
+        assert!(
+            out.action_results[1].mean() < out.action_results[0].mean(),
+            "前提校验：1 号臂均值应低于 0 号臂"
+        );
+        for (arm, result) in out.action_results.iter().enumerate().skip(2) {
+            assert_eq!(
+                result.count(),
+                128,
+                "劣势臂 {arm} 应在满足尾样本门槛后的 n=128 轮被淘汰"
+            );
+        }
+        assert!(
+            out.action_results[1].count() >= 128,
+            "1 号臂应在首轮保留并在后续轮次中胜出"
+        );
+        Ok(())
+    }
+
+    /// `μ > 0` 保留原有 `protected` 掩码淘汰路径（首轮即可淘汰劣势臂，同时保护高右尾臂）
+    #[test]
+    fn mu_positive_keeps_protected_mask_elimination() -> Result<()> {
+        let _serial = serial();
+        let game = testutil::basic_game()?;
+        let cfg = SearchConfig::default()
+            .with_search_n(256)
+            .with_scheme(SearchScheme::Race);
+        let risk = RiskConfig {
+            alpha: 0.15,
+            lambda_max: 0.5,
+            delta_ratio: 0.5,
+            mu: 1.0,
+            ..RiskConfig::default()
+        };
+        let ctx = RiskContext {
+            z_luck: Some(2.5),
+            sigma_rem: Some(2000.0),
+            gate: RiskGate::default(),
+        };
+        let mut rng = StdRng::seed_from_u64(9002);
+        let fs = FlatSearch::<BasicGame>::new(cfg)
+            .with_parallel(false)
+            .with_objective(Objective::Risk(risk))
+            .with_risk_context(ctx);
+        let out = fs.search_indices(&game, 3, &mut rng, |_g, idx, seed| {
+            let common = ((seed % 400) as f64) - 200.0;
+            let bucket = seed % 10;
+            let score = match idx {
+                0 => 85_000.0 + common,
+                1 => {
+                    let tail = if bucket < 2 { 1500.0 } else { -300.0 };
+                    85_000.0 - 200.0 + common + tail
+                }
+                _ => 82_000.0 + common,
+            };
+            Ok(score)
+        })?;
+
+        assert_eq!(
+            out.action_results[2].count(),
+            RACE_INIT_N as u32,
+            "μ > 0 沿用 protected 掩码路径，劣势臂应在首轮 n=64 淘汰"
+        );
+        assert_eq!(out.action_results[0].count(), 256);
+        assert_eq!(out.action_results[1].count(), 256);
+        assert_eq!(out.best_action_idx, 1, "高右尾臂受保护存活并在终局翻选");
+        Ok(())
     }
 }

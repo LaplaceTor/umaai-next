@@ -648,6 +648,16 @@ pub trait Game: Clone + TrainingValueSource {
         f = (f * (100.0 - buffs.fail_rate_drop) / 100.0 + bias).clamp(0.0, 100.0);
         Ok(f)
     }
+
+    /// 计算终局可归因评分分量（默认委托 `self.uma().score_parts()`）
+    fn score_parts(&self) -> Result<crate::game::ScoreParts> {
+        self.uma().score_parts()
+    }
+
+    /// 计算终局官方总分（默认等于 [`Self::score_parts`] 七分量之和）
+    fn calc_score(&self) -> Result<i32> {
+        Ok(self.score_parts()?.total())
+    }
 }
 
 /// 支援卡效果计算的契约侧实现（与 `Game` 同模块，避免 `support_card` 反向依赖契约；见 ADR-0008）。
@@ -1031,6 +1041,135 @@ mod tests {
             .map(|e| format!("{e:#}"))
             .unwrap_or_default();
         assert!(err.contains("训练类型错误"), "表外训练应报错: {err}");
+        Ok(())
+    }
+
+    /// 覆写 `Game::score_parts` 的最小桩：用于验证 `Game::calc_score` 走 trait 钩子而非写死 `uma.calc_score`
+    #[derive(Clone)]
+    struct CustomScoreGame {
+        inner: LevelGame,
+        pt_bonus: i32,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct CustomScoreAction;
+
+    impl Display for CustomScoreAction {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "custom_stub")
+        }
+    }
+
+    impl ActionEnum for CustomScoreAction {
+        type Game = CustomScoreGame;
+        fn apply(&self, _game: &mut CustomScoreGame, _rng: &mut impl Rng) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl TrainingValueSource for CustomScoreGame {
+        fn training_basic_table(&self) -> &TrainingBasicTable {
+            self.inner.training_basic_table()
+        }
+    }
+
+    impl Game for CustomScoreGame {
+        type Person = LevelPerson;
+        type Action = CustomScoreAction;
+
+        fn turn(&self) -> i32 {
+            self.inner.turn()
+        }
+        fn max_turn(&self) -> i32 {
+            self.inner.max_turn()
+        }
+        fn rule_master(&self) -> Option<u64> {
+            self.inner.rule_master()
+        }
+        fn set_rule_master(&mut self, master: u64) {
+            self.inner.set_rule_master(master);
+        }
+        fn stage(&self) -> StageId {
+            self.inner.stage()
+        }
+        fn next(&mut self) -> bool {
+            self.inner.next()
+        }
+        fn run_stage<T: Trainer<Self>>(&mut self, _trainer: &T, _rng: &mut StdRng) -> Result<()> {
+            Ok(())
+        }
+        fn list_actions(&self) -> Result<Vec<CustomScoreAction>> {
+            Ok(vec![])
+        }
+        fn generate_events(&self, rng: &mut impl Rng) -> Vec<EventData> {
+            self.inner.generate_events(rng)
+        }
+        fn apply_event(&mut self, event: &EventData, choice: usize, rng: &mut impl Rng) -> Result<()> {
+            self.inner.apply_event(event, choice, rng)
+        }
+        fn persons(&self) -> &[LevelPerson] {
+            self.inner.persons()
+        }
+        fn persons_mut(&mut self) -> &mut [LevelPerson] {
+            self.inner.persons_mut()
+        }
+        fn init_persons(&mut self) -> Result<()> {
+            self.inner.init_persons()
+        }
+        fn distribution(&self) -> &Vec<Vec<i32>> {
+            self.inner.distribution()
+        }
+        fn distribution_mut(&mut self) -> &mut Vec<Vec<i32>> {
+            self.inner.distribution_mut()
+        }
+        fn absent_rate_drop(&self) -> i32 {
+            self.inner.absent_rate_drop()
+        }
+        fn deyilv(&mut self, person_index: i32) -> f32 {
+            self.inner.deyilv(person_index)
+        }
+        fn has_group_buff(&self) -> bool {
+            self.inner.has_group_buff()
+        }
+        fn train_level(&self, train: usize) -> usize {
+            self.inner.train_level(train)
+        }
+        fn uma(&self) -> &Uma {
+            self.inner.uma()
+        }
+        fn uma_mut(&mut self) -> &mut Uma {
+            self.inner.uma_mut()
+        }
+        fn deck(&self) -> &Vec<SupportCard> {
+            self.inner.deck()
+        }
+        fn score_parts(&self) -> Result<crate::game::ScoreParts> {
+            let mut parts = self.inner.uma().score_parts()?;
+            parts.pt += self.pt_bonus;
+            Ok(parts)
+        }
+    }
+
+    /// 层1：`Game::score_parts` 与 `Game::calc_score` 默认委托 `uma`，覆写 `score_parts` 后 `calc_score` 随之变化
+    #[test]
+    fn test_game_score_parts_and_calc_score_hook() -> Result<()> {
+        use umaai_core::testing::data_root;
+        Data::init(data_root()?)?;
+        let mut game = level_game(1);
+        game.uma.five_status = [800, 600, 700, 500, 650];
+        game.uma.skill_pt = 400;
+        game.uma.skill_score = 320;
+
+        let default_parts = game.score_parts()?;
+        let default_score = game.calc_score()?;
+        assert_eq!(default_parts, game.uma().score_parts()?);
+        assert_eq!(default_score, game.uma().calc_score()?);
+
+        let custom = CustomScoreGame { inner: game, pt_bonus: 500 };
+        let custom_parts = custom.score_parts()?;
+        assert_eq!(custom_parts.pt, default_parts.pt + 500);
+        assert_eq!(custom.calc_score()?, default_score + 500);
+        assert_ne!(custom.calc_score()?, custom.uma().calc_score()?);
         Ok(())
     }
 }
