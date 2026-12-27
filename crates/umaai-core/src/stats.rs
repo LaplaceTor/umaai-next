@@ -50,14 +50,25 @@ pub fn median(xs: &[f64]) -> Option<f64> {
 
 /// 升序样本的第 `p` 分位（线性插值，`p ∈ [0, 1]`）；空序列返回 `0`
 ///
+/// `p` 为 `NaN` 时原样返回 `NaN`；`p ≤ 0` 钳位至首元素，`p ≥ 1` 钳位至末元素。
 /// 调用方保证 `sorted` 已升序；未排序输入结果无意义。
 pub fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if p.is_nan() {
+        return f64::NAN;
+    }
     if sorted.is_empty() {
         return 0.0;
     }
-    let pos = p * (sorted.len() - 1) as f64;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
+    let last = sorted.len() - 1;
+    if p <= 0.0 {
+        return sorted[0];
+    }
+    if p >= 1.0 {
+        return sorted[last];
+    }
+    let pos = p * last as f64;
+    let lo = (pos.floor() as usize).min(last);
+    let hi = (pos.ceil() as usize).min(last);
     if lo == hi {
         sorted[lo]
     } else {
@@ -664,6 +675,43 @@ mod tests {
         assert_eq!(percentile(&sorted, 1.0), 40.0);
         assert_eq!(percentile(&sorted, 0.5), 25.0);
         assert!((percentile(&sorted, 0.2) - 16.0).abs() < 1e-12);
+    }
+
+    /// 层1：越界、无穷、NaN、单元素与 -0.0 边界（TDD 复现测试）
+    #[test]
+    fn test_percentile_bounds_and_nan() {
+        let sorted = [10.0, 20.0, 30.0, 40.0];
+
+        // 上界越界与 +∞：钳位到末元素，不 panic
+        assert_eq!(percentile(&sorted, 1.0 + f64::EPSILON), 40.0);
+        assert_eq!(percentile(&sorted, 1.5), 40.0);
+        assert_eq!(percentile(&sorted, f64::INFINITY), 40.0);
+
+        // NaN：非空与空切片均原样返回 NaN
+        assert!(percentile(&sorted, f64::NAN).is_nan());
+        assert!(percentile(&[], f64::NAN).is_nan());
+
+        // 下界越界与 -∞：钳位到首元素
+        assert_eq!(percentile(&sorted, -0.1), 10.0);
+        assert_eq!(percentile(&sorted, f64::NEG_INFINITY), 10.0);
+
+        // -0.0 与空切片非 NaN 边界
+        assert_eq!(percentile(&sorted, -0.0), 10.0);
+        assert_eq!(percentile(&[], -0.1), 0.0);
+        assert_eq!(percentile(&[], f64::INFINITY), 0.0);
+        assert_eq!(percentile(&[], f64::NEG_INFINITY), 0.0);
+
+        // 单元素切片
+        let single = [42.0];
+        assert_eq!(percentile(&single, -0.1), 42.0);
+        assert_eq!(percentile(&single, -0.0), 42.0);
+        assert_eq!(percentile(&single, 0.0), 42.0);
+        assert_eq!(percentile(&single, 0.5), 42.0);
+        assert_eq!(percentile(&single, 1.0), 42.0);
+        assert_eq!(percentile(&single, 1.5), 42.0);
+        assert_eq!(percentile(&single, f64::INFINITY), 42.0);
+        assert_eq!(percentile(&single, f64::NEG_INFINITY), 42.0);
+        assert!(percentile(&single, f64::NAN).is_nan());
     }
 
     /// 层1：min/max 正确
