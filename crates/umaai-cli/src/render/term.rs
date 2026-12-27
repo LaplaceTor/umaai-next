@@ -75,7 +75,8 @@ pub fn wrap_display(text: &str, width: usize) -> Vec<String> {
         if c == '\u{1b}' {
             // ANSI 转义序列整段带走，不计宽也不拆行
             cur.push(c);
-            if chars.peek() == Some(&'[') {
+            if chars.next_if_eq(&'[').is_some() {
+                cur.push('[');
                 for n in chars.by_ref() {
                     cur.push(n);
                     if ('\u{40}'..='\u{7e}').contains(&n) {
@@ -162,6 +163,11 @@ mod tests {
         assert_eq!(wrap_display("abcdefghij", 4), vec!["abcd", "efgh", "ij"], "无空格硬切");
         assert_eq!(wrap_display("a\nb", 10), vec!["a", "b"], "内嵌换行按硬断");
         let colored = wrap_display("\u{1b}[31mab\u{1b}[0m cd", 3);
+        assert_eq!(
+            colored,
+            vec!["\u{1b}[31mab\u{1b}[0m", "cd"],
+            "ANSI CSI 序列不计宽也不拆行"
+        );
         assert!(
             colored.iter().all(|line| text_width(line) <= 3),
             "折行后每段不得超宽: {colored:?}"
@@ -171,5 +177,43 @@ mod tests {
             "\u{1b}[31mab\u{1b}[0mcd",
             "折行只丢断点空格，转义序列与内容保持"
         );
+    }
+
+    /// 层1：多参数 CSI、CJK 宽字符着色、未终止 CSI 及去色等价性
+    #[test]
+    fn test_wrap_display_ansi_csi_edge_cases() {
+        // 多参数 CSI（含分号）且位于空格后，不得偏移 space_at 字节下标
+        let multi = wrap_display("ab \u{1b}[1;31;42mxy\u{1b}[0m", 4);
+        assert_eq!(multi, vec!["ab", "\u{1b}[1;31;42mxy\u{1b}[0m"]);
+        let multi_plain: Vec<String> = multi
+            .iter()
+            .map(|line| console::strip_ansi_codes(line).into_owned())
+            .collect();
+        assert_eq!(multi_plain, wrap_display("ab xy", 4));
+
+        // CJK 双宽字符搭配 ANSI 着色，去色后与纯文本折行一致
+        let cjk_colored = "\u{1b}[32m速度\u{1b}[0m \u{1b}[33m耐力\u{1b}[0m \u{1b}[31m力量\u{1b}[0m";
+        let cjk_wrapped = wrap_display(cjk_colored, 4);
+        assert_eq!(
+            cjk_wrapped,
+            vec![
+                "\u{1b}[32m速度\u{1b}[0m",
+                "\u{1b}[33m耐力\u{1b}[0m",
+                "\u{1b}[31m力量\u{1b}[0m",
+            ]
+        );
+        let cjk_stripped: Vec<String> = cjk_wrapped
+            .iter()
+            .map(|line| console::strip_ansi_codes(line).into_owned())
+            .collect();
+        assert_eq!(cjk_stripped, wrap_display("速度 耐力 力量", 4));
+
+        // 未终止 CSI 序列：不 panic、不计入显示宽度
+        assert_eq!(wrap_display("\u{1b}[", 2), vec!["\u{1b}["]);
+        assert_eq!(wrap_display("\u{1b}[31", 2), vec!["\u{1b}[31"]);
+        assert_eq!(wrap_display("ab\u{1b}[31", 2), vec!["ab\u{1b}[31"]);
+
+        // 非 CSI 双字节转义序列保持原样
+        assert_eq!(wrap_display("\u{1b}cab cd", 3), vec!["\u{1b}cab", "cd"]);
     }
 }
