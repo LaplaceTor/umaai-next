@@ -370,8 +370,8 @@ impl BaseStatus {
     /// 事件历史在协议里没有直接字段，只能由 `keyEvents`（真实事件 ID）换算，否则从真机
     /// 恢复出的局面会缺历史，rollout 的后续事件抽取与真机不一致。分族入账：
     ///
-    /// - **友人首次点击**：命中本剧本 `friend_first_event` 且尚未出行 → 纠正为「已点击未出行」
-    ///   （协议无法区分「未点击 / 已点击未出行」）。
+    /// - **友人首次点击**：命中本剧本 `friend_first_event` 且处于「未点击」（[`FriendOutState::UnClicked`]）
+    ///   → 纠正为「已点击未出行」（协议无法区分「未点击 / 已点击未出行」，已出行或离开状态不回退）。
     /// - **支援卡连续事件**：按**归属与序号**归到模拟表的合成模板 `8001`/`8002`/`8003`
     ///   （值为发生了该段的卡数）。注意**不能按末位判段**——角色/友人事件的序号是三位数
     ///   （如 `809001101` 是角色 9001 的第 101 号事件），按末位会被误算成第 1 段卡事件。
@@ -381,7 +381,7 @@ impl BaseStatus {
     pub fn apply_key_events(&self, game: &mut BaseGame, friend_first_event: i32) {
         if friend_first_event != 0
             && game.friend.card_state != FriendCardState::Empty
-            && game.friend.out_state != FriendOutState::AfterUnlock
+            && game.friend.out_state == FriendOutState::UnClicked
             && self.key_events.contains(&friend_first_event)
         {
             game.friend.out_state = FriendOutState::BeforeUnlock;
@@ -542,6 +542,79 @@ mod tests {
             Some(1),
             "角色事件按真实 ID 入账（不得按末位误判成卡事件）"
         );
+        Ok(())
+    }
+
+    /// 层1：友人首次点击仅将 UnClicked 升级为 BeforeUnlock，不覆盖其它状态，且跳过事件计数
+    #[test]
+    fn test_apply_key_events_friend_out_state_guard() -> Result<()> {
+        let friend_first_event = 809001101;
+        let other_event = 809001102;
+        let raw = format!(
+            r#"{{"baseGame":{}}}"#,
+            minimal().replace(
+                "\"turn\":0",
+                &format!("\"turn\":0,\"keyEvents\":[{friend_first_event},{other_event}]")
+            )
+        );
+        let status = parse_base_status(&raw)?;
+
+        let cases = [
+            (
+                FriendCardState::SSR,
+                FriendOutState::UnClicked,
+                FriendOutState::BeforeUnlock,
+            ),
+            (
+                FriendCardState::SSR,
+                FriendOutState::BeforeUnlock,
+                FriendOutState::BeforeUnlock,
+            ),
+            (
+                FriendCardState::SSR,
+                FriendOutState::AfterUnlock,
+                FriendOutState::AfterUnlock,
+            ),
+            (FriendCardState::SSR, FriendOutState::Away, FriendOutState::Away),
+            (
+                FriendCardState::Empty,
+                FriendOutState::UnClicked,
+                FriendOutState::UnClicked,
+            ),
+            (FriendCardState::Empty, FriendOutState::Away, FriendOutState::Away),
+        ];
+
+        for (card_state, initial, expected) in cases {
+            let mut game = BaseGame::default();
+            game.friend.card_state = card_state;
+            game.friend.out_state = initial;
+
+            status.apply_key_events(&mut game, friend_first_event);
+
+            assert_eq!(
+                game.friend.out_state, expected,
+                "card_state={card_state:?}, initial={initial:?}"
+            );
+            assert_eq!(
+                game.events.get(&(friend_first_event as u32)).copied(),
+                None,
+                "friend_first_event 不计入 game.events"
+            );
+            assert_eq!(
+                game.events.get(&(other_event as u32)).copied(),
+                Some(1),
+                "其余事件正常入账"
+            );
+        }
+
+        // friend_first_event == 0 时不做友人状态升级，且所有非零事件正常入账
+        let mut game = BaseGame::default();
+        game.friend.card_state = FriendCardState::SSR;
+        game.friend.out_state = FriendOutState::UnClicked;
+        status.apply_key_events(&mut game, 0);
+        assert_eq!(game.friend.out_state, FriendOutState::UnClicked);
+        assert_eq!(game.events.get(&(friend_first_event as u32)).copied(), Some(1));
+        assert_eq!(game.events.get(&(other_event as u32)).copied(), Some(1));
         Ok(())
     }
 
