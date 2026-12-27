@@ -3,9 +3,8 @@
 //! 单轴评分分布统计与搜索输出。排序只用一条评分口径（见 `FlatSearchGame::search_score`），
 //! 终局多维观测另由 `search::terminal` 承载，两者互不影响。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use anyhow::{Result, ensure};
@@ -19,8 +18,10 @@ use super::terminal::NoTerminalStats;
 /// 「同分样本共用一个排名中点」实现，与旧直方图逐位一致；不再受分数上界约束。
 #[derive(Debug, Clone)]
 pub struct ActionResult {
-    /// 分数桶（非负、按整数截断；分数 → 次数，按分数升序迭代）
-    buckets: BTreeMap<u32, u32>,
+    /// 非负整数截断后的分数样本（按需惰性排序）
+    scores: RefCell<Vec<u32>>,
+    /// `scores` 当前是否已升序排列
+    sorted: Cell<bool>,
     /// 模拟次数
     num: u32,
     /// 分数总和
@@ -44,8 +45,14 @@ impl Default for ActionResult {
 impl ActionResult {
     /// 创建空的搜索结果
     pub fn new() -> Self {
+        Self::with_capacity(0)
+    }
+
+    /// 创建空的搜索结果并预留样本容量
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
-            buckets: BTreeMap::new(),
+            scores: RefCell::new(Vec::with_capacity(capacity)),
+            sorted: Cell::new(true),
             num: 0,
             sum: 0.0,
             sum_sq: 0.0,
@@ -57,14 +64,15 @@ impl ActionResult {
 
     /// 加入一次模拟结果
     ///
-    /// 样本按非负整数截断保存（与旧直方图的桶口径一致）；均值 / 标准差仍用原始分数。
+    /// 样本按非负整数截断保存；均值 / 标准差仍用原始分数。
     pub fn add(&mut self, score: f64) {
         self.num += 1;
         self.sum += score;
         self.sum_sq += score * score;
         self.min_score = self.min_score.min(score);
         self.max_score = self.max_score.max(score);
-        *self.buckets.entry(score.max(0.0) as u32).or_insert(0) += 1;
+        self.scores.get_mut().push(score.max(0.0) as u32);
+        self.sorted.set(false);
         self.cached_weighted.set(None);
     }
 
@@ -135,20 +143,30 @@ impl ActionResult {
     /// 不含缓存的加权平均分计算
     ///
     /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权。
-    /// 按分数桶升序迭代（桶内计数直接给出同分组大小），不再每次 clone + 排序原始样本；
-    /// 浮点累加顺序与排序版逐项相同，结果逐位一致。
+    /// 仅在尚未排序时原地执行一次不稳定排序，随后按升序扫描连续同分组，
+    /// 浮点累加顺序逐项一致。
     fn compute_weighted_mean(&self, radical_factor: f64) -> f64 {
+        if !self.sorted.get() {
+            self.scores.borrow_mut().sort_unstable();
+            self.sorted.set(true);
+        }
+        let scores = self.scores.borrow();
         let n_inv = 1.0 / self.num as f64;
         let mut index = 0usize;
         let mut weighted_sum = 0.0;
         let mut weight_total = 0.0;
-        for (&score, &count) in &self.buckets {
-            let count = f64::from(count);
+        while index < scores.len() {
+            let score = scores[index];
+            let mut end = index + 1;
+            while end < scores.len() && scores[end] == score {
+                end += 1;
+            }
+            let count = (end - index) as f64;
             let rank_ratio = (index as f64 + 0.5 * count) * n_inv;
             let weight = rank_ratio.powf(radical_factor);
             weighted_sum += weight * count * f64::from(score);
             weight_total += weight * count;
-            index += count as usize;
+            index = end;
         }
 
         if weight_total > 0.0 {
@@ -468,5 +486,89 @@ mod tests {
         );
         assert!(oob.is_err(), "越界的 best_action_idx 必须报错");
         Ok(())
+    }
+
+    /// 层1：多轮增量 `add` 与 `weighted_mean` 交错调用时，惰性排序与缓存正确失效并逐位一致
+    #[test]
+    fn test_incremental_add_interleaved_with_weighted_mean() {
+        let mut result = ActionResult::with_capacity(64);
+        let mut all_samples = Vec::new();
+        let rounds: &[&[u32]] = &[
+            &[40_000, 10_000, 25_000, 25_000],
+            &[5_000, 50_000, 25_000, 120_000],
+            &[0, 10_000, 10_000, 35_000, 15_000],
+        ];
+        for batch in rounds {
+            for &s in *batch {
+                result.add(f64::from(s));
+                all_samples.push(s);
+            }
+            for &rf in &[1.0, 5.0, 2.5] {
+                let got = result.weighted_mean(rf);
+                let want = legacy_weighted_mean(&all_samples, rf);
+                assert_eq!(got.to_bits(), want.to_bits(), "rf={rf} n={}", all_samples.len());
+            }
+            // 同因子二次读取命中缓存
+            assert_eq!(
+                result.weighted_mean(2.5).to_bits(),
+                legacy_weighted_mean(&all_samples, 2.5).to_bits()
+            );
+        }
+    }
+
+    /// 层1：`radical_factor = 0.0` 走均值快路径，不触发排序
+    #[test]
+    fn test_weighted_mean_zero_radical_factor_skips_sort() {
+        let mut result = ActionResult::new();
+        result.add(30_000.5);
+        result.add(10_000.5);
+        result.add(20_000.5);
+        assert!(!result.sorted.get(), "add 后应标记为未排序");
+        assert_eq!(result.weighted_mean(0.0), result.mean());
+        assert!(!result.sorted.get(), "radical_factor = 0.0 不应触发排序");
+    }
+
+    /// 层1：负分在加权口径中钳位为 0，而均值 / 最值保留原始值
+    #[test]
+    fn test_negative_score_clamping_and_single_sample() {
+        let mut single_neg = ActionResult::new();
+        single_neg.add(-123.5);
+        assert_eq!(single_neg.mean(), -123.5);
+        assert_eq!(single_neg.min(), -123.5);
+        assert_eq!(single_neg.max(), -123.5);
+        assert_eq!(single_neg.weighted_mean(0.0), -123.5);
+        assert_eq!(single_neg.weighted_mean(1.0), 0.0);
+
+        let mut mixed = ActionResult::new();
+        mixed.add(-500.0);
+        mixed.add(20_000.0);
+        assert_eq!(mixed.mean(), 9_750.0);
+        assert_eq!(mixed.weighted_mean(0.0), 9_750.0);
+        // 负分落 0 后为 [0, 20_000]，与 legacy([0, 20_000], 1.0) 逐位一致
+        let want = legacy_weighted_mean(&[0, 20_000], 1.0);
+        assert_eq!(mixed.weighted_mean(1.0).to_bits(), want.to_bits());
+    }
+
+    /// 层1：克隆前后独立，修改一份不影响另一份，且保持 `Send`
+    #[test]
+    fn test_clone_independence_and_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<ActionResult>();
+
+        let mut orig = ActionResult::with_capacity(8);
+        orig.add(30_000.0);
+        orig.add(10_000.0);
+        let cloned_before_sort = orig.clone();
+
+        let orig_wm = orig.weighted_mean(2.0);
+        let mut cloned_after_sort = orig.clone();
+        cloned_after_sort.add(90_000.0);
+
+        assert_eq!(cloned_before_sort.weighted_mean(2.0).to_bits(), orig_wm.to_bits());
+        assert_eq!(orig.weighted_mean(2.0).to_bits(), orig_wm.to_bits());
+        assert_eq!(
+            cloned_after_sort.weighted_mean(2.0).to_bits(),
+            legacy_weighted_mean(&[30_000, 10_000, 90_000], 2.0).to_bits()
+        );
     }
 }

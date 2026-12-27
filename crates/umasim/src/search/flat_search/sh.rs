@@ -144,9 +144,12 @@ where
         );
 
         let num_actions = num_candidates;
-        let mut action_results: Vec<ActionResult> = (0..num_actions).map(|_| ActionResult::new()).collect();
+        let mut action_results: Vec<ActionResult> = (0..num_actions)
+            .map(|_| ActionResult::with_capacity(params.target_n))
+            .collect();
         let mut terminal_results: Vec<T::Stats> = (0..num_actions).map(|_| T::Stats::default()).collect();
-        let mut ordered_scores: Vec<Vec<Option<f64>>> = (0..num_actions).map(|_| Vec::new()).collect();
+        let mut ordered_scores: Vec<Vec<Option<f64>>> =
+            (0..num_actions).map(|_| Vec::with_capacity(params.target_n)).collect();
         let mut planned = vec![0usize; num_actions];
         let mut failed = vec![0usize; num_actions];
 
