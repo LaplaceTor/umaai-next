@@ -21,7 +21,10 @@ use std::{collections::BTreeMap, fs, path::Path};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use umasim::{game::InheritInfo, search::SearchConfig};
+use umasim::{
+    game::InheritInfo,
+    search::{SearchConfig, SearchScheme},
+};
 
 /// 配置文件名：数据根内是**默认层**（字段齐全、单一真源），宿主目录内是**覆盖层**（字段可选）
 pub const CONFIG_FILE: &str = "ai_config.toml";
@@ -338,6 +341,7 @@ struct SearchOverlay {
     expected_search_stdev: Option<f64>,
     record_ordered_rollouts: Option<bool>,
     pt_favor_rate: Option<f64>,
+    scheme: Option<SearchScheme>,
 }
 
 impl SearchOverlay {
@@ -368,6 +372,9 @@ impl SearchOverlay {
         }
         if let Some(v) = self.pt_favor_rate {
             cfg.pt_favor_rate = v;
+        }
+        if let Some(v) = self.scheme {
+            cfg.scheme = v;
         }
     }
 }
@@ -450,6 +457,7 @@ runs = 1
 race_grades = "standard"
 
 [search]
+scheme = {{ kind = "race" }}
 search_n = 1024
 max_depth = 0
 radical_factor_max = 50.0
@@ -579,5 +587,61 @@ standard = {}
         let empty = base().replace("cards = [302424, 302464]", "cards = []");
         let msg = format!("{:#}", Config::parse(&empty, None).unwrap_err());
         assert!(msg.contains("不能为空"), "空卡组应报错: {msg}");
+    }
+
+    /// 层1：覆盖层设置 search.scheme = ucb 可正常解析并生效
+    #[test]
+    fn test_overlay_search_scheme_ucb() -> Result<()> {
+        let cfg = Config::parse(&base(), Some("[search]\nscheme = { kind = \"ucb\" }\n"))?;
+        assert_eq!(cfg.search.scheme, SearchScheme::Ucb);
+        Ok(())
+    }
+
+    /// 层1：覆盖层设置 search.scheme = sh（含参数）可正常解析并生效
+    #[test]
+    fn test_overlay_search_scheme_sh() -> Result<()> {
+        let overlay = "[search]\nscheme = { kind = \"sh\", target_n = 4096, eliminate_z = 1.0, final_z = 1.5 }\n";
+        let cfg = Config::parse(&base(), Some(overlay))?;
+        assert_eq!(
+            cfg.search.scheme,
+            SearchScheme::Sh {
+                target_n: 4096,
+                eliminate_z: 1.0,
+                final_z: 1.5,
+            }
+        );
+        Ok(())
+    }
+
+    /// 层1：覆盖层照抄 gamedata/ai_config.toml 的 [search] 段（含 scheme = race）可正常解析
+    #[test]
+    fn test_overlay_search_section_from_default_config() -> Result<()> {
+        let base_ucb = base().replace("scheme = { kind = \"race\" }\n", "scheme = { kind = \"ucb\" }\n");
+        let overlay = r#"
+[search]
+scheme = { kind = "race" }
+search_n = 1024
+max_depth = 0
+radical_factor_max = 50.0
+use_ucb = true
+search_group_size = 256
+search_cpuct = 1.0
+expected_search_stdev = 2200.0
+record_ordered_rollouts = false
+pt_favor_rate = 2.0
+"#;
+        let cfg = Config::parse(&base_ucb, Some(overlay))?;
+        assert_eq!(cfg.search.scheme, SearchScheme::Race);
+        Ok(())
+    }
+
+    /// 层1：覆盖层省略 scheme 时保留默认层的非默认 scheme
+    #[test]
+    fn test_overlay_omitting_scheme_preserves_non_default_base() -> Result<()> {
+        let base_ucb = base().replace("scheme = { kind = \"race\" }\n", "scheme = { kind = \"ucb\" }\n");
+        let cfg = Config::parse(&base_ucb, Some("[search]\nsearch_n = 512\n"))?;
+        assert_eq!(cfg.search.search_n, 512);
+        assert_eq!(cfg.search.scheme, SearchScheme::Ucb);
+        Ok(())
     }
 }
