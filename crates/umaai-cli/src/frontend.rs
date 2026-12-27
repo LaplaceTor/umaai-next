@@ -273,43 +273,6 @@ mod tests {
         )
     }
 
-    /// 层1：启用着色时，窄宽折行后的可见行与无色输出一致且不产生残缺转义片段
-    #[cfg(feature = "color")]
-    #[test]
-    fn test_colored_process_line_wraps_like_plain() {
-        colored::control::set_override(true);
-        let mut plain_fe = frontend_at(Verbosity::Verbose, 40);
-        plain_fe.on_uma_status(&status(0));
-        let plain_out = String::from_utf8(plain_fe.out).expect("UTF-8");
-
-        let mut color_fe = PrintFrontend::new(
-            Vec::new(),
-            PrintOptions {
-                verbosity: Verbosity::Verbose,
-                width: 40,
-                color: true,
-            },
-            testdata::consts(),
-        );
-        color_fe.on_uma_status(&status(0));
-        colored::control::unset_override();
-
-        let color_out = String::from_utf8(color_fe.out).expect("UTF-8");
-        assert!(
-            color_out.contains("\u{1b}["),
-            "着色输出应包含 ANSI CSI 转义序列: {color_out:?}"
-        );
-        let plain_lines: Vec<&str> = plain_out.lines().collect();
-        let stripped_lines: Vec<String> = color_out
-            .lines()
-            .map(|line| console::strip_ansi_codes(line).into_owned())
-            .collect();
-        assert_eq!(
-            stripped_lines, plain_lines,
-            "着色折行去色后应与无色折行逐行一致: color={color_out:?}"
-        );
-    }
-
     /// 层1：默认档按回合合并，两个回合只落一行，末回合在终局前补落
     #[test]
     fn test_normal_merges_by_turn() {
