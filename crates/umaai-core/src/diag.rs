@@ -35,14 +35,22 @@ pub fn enabled() -> bool {
     DIAG_ENABLED.load(Ordering::Relaxed)
 }
 
-/// 诊断输出当前是否**有效**（编译期 feature 与运行时开关同时成立）
+/// 诊断输出当前是否**有效**（编译期 feature、运行时开关与日志后端级别同时成立）
 ///
 /// 热路径上「先在宏外构造诊断载荷、再交给 diag 宏」的调用点应先问本函数：
-/// 宏参数本就惰性，宏外的格式化却照付。feature 关闭时恒为 false，整块可被消除。
+/// 宏参数本就惰性，宏外的格式化却照付。未安装日志后端或 `"diagnostic"` 目标不接受
+/// `Info` 级别时返回 `false`；feature 关闭时恒为 `false`，整块可被消除。
 #[inline]
 #[must_use]
 pub fn active() -> bool {
-    compiled_in() && enabled()
+    #[cfg(feature = "diag")]
+    {
+        enabled() && log::log_enabled!(target: "diagnostic", log::Level::Info)
+    }
+    #[cfg(not(feature = "diag"))]
+    {
+        false
+    }
 }
 
 /// 设置诊断输出开关（进程级，跨线程可见）
@@ -118,24 +126,71 @@ mod tests {
     /// 全局开关测试互斥锁：开关是进程级状态，相关测试必须串行执行
     static SWITCH_LOCK: Mutex<()> = Mutex::new(());
 
+    /// 测试日志器安装标志（`log::set_boxed_logger` 进程全局只装一次）
+    #[cfg(feature = "diag")]
+    static TEST_LOGGER: std::sync::Once = std::sync::Once::new();
+
+    /// 接受 `"diagnostic"` 目标的最小测试日志器
+    #[cfg(feature = "diag")]
+    struct DiagTestLogger;
+
+    #[cfg(feature = "diag")]
+    impl log::Log for DiagTestLogger {
+        fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
+            meta.target() == "diagnostic"
+        }
+        fn log(&self, _record: &log::Record<'_>) {}
+        fn flush(&self) {}
+    }
+
+    /// 幂等安装测试日志器
+    #[cfg(feature = "diag")]
+    fn install_test_logger() {
+        TEST_LOGGER.call_once(|| {
+            let _ = log::set_boxed_logger(Box::new(DiagTestLogger));
+        });
+    }
+
     /// 层1：`compiled_in()` 与本 crate 的 feature 一致
     #[test]
     fn test_compiled_in_follows_feature() {
         assert_eq!(compiled_in(), cfg!(feature = "diag"));
     }
 
-    /// 层1：`active()` 同时受编译期 feature 与运行时开关支配
+    /// 层1：`active()` 同时受编译期 feature、运行时开关与日志后端级别支配
     #[test]
     fn test_active_follows_both_switches() {
         // unwrap：测试代码，锁中毒只可能来自其他测试 panic，无恢复意义
         let _serial = SWITCH_LOCK.lock().unwrap();
         set_enabled(true);
-        assert_eq!(active(), compiled_in(), "开关打开时回到编译期口径");
+        #[cfg(feature = "diag")]
         {
-            let _guard = DiagGuard::suppress();
-            assert!(!active(), "运行时静默时 active 必须为 false");
+            install_test_logger();
+            log::set_max_level(log::LevelFilter::Off);
+            assert!(!active(), "日志级别为 Off 时 active 必须为 false");
+
+            log::set_max_level(log::LevelFilter::Warn);
+            assert!(!active(), "日志级别低于 Info 时 active 必须为 false");
+
+            log::set_max_level(log::LevelFilter::Info);
+            assert!(active(), "开关打开且日志级别为 Info 时 active 必须为 true");
+            {
+                let _guard = DiagGuard::suppress();
+                assert!(!active(), "运行时静默时 active 必须为 false");
+            }
+            assert!(active(), "guard drop 后恢复为 true");
+
+            log::set_max_level(log::LevelFilter::Off);
         }
-        assert_eq!(active(), compiled_in(), "guard drop 后恢复编译期口径");
+        #[cfg(not(feature = "diag"))]
+        {
+            assert!(!active(), "feature 关闭时 active 恒为 false");
+            {
+                let _guard = DiagGuard::suppress();
+                assert!(!active(), "运行时静默时 active 必须为 false");
+            }
+            assert!(!active(), "guard drop 后 feature 关闭态仍为 false");
+        }
     }
 
     /// 层1：guard 抑制后 `enabled()` 为 false，drop 后恢复进入前的值
