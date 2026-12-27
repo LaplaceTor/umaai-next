@@ -16,17 +16,34 @@ pub fn validate(data: &Data) -> UmaResult<()> {
     if data.card.is_empty() {
         return Err(field("cardDB.json", "支援卡表为空"));
     }
+    for (id, card) in &data.card {
+        if card.card_value.len() < 5 {
+            return Err(field(
+                format!("cardDB.json/{id}/cardValue"),
+                format!("档位数值数量 {} 至少应为 5", card.card_value.len()),
+            ));
+        }
+    }
     if !data.text.contains_key("6") {
         return Err(field("text_data_dict.json/6", "缺少角色名分组（角色名查询依赖）"));
     }
     if data.events.story_events.is_empty() {
         return Err(field("events.json/story_events", "必发事件为空"));
     }
-    if data.events.card_events.is_empty() {
-        return Err(field("events.json/card_events", "支援卡事件为空"));
+    if data.events.card_events.len() < 3 {
+        return Err(field(
+            "events.json/card_events",
+            format!("支援卡事件数量 {} 至少应为 3", data.events.card_events.len()),
+        ));
     }
-    if !data.events.system_events.contains_key("extra_train") {
+    let Some(extra_train) = data.events.system_events.get("extra_train") else {
         return Err(field("events.json/system_events/extra_train", "缺少加练事件"));
+    };
+    if !extra_train.choices.first().is_some_and(|g| !g.is_empty()) {
+        return Err(field(
+            "events.json/system_events/extra_train/choices",
+            "加练事件缺少首组选项结果",
+        ));
     }
     validate_extra_status(&data.events)?;
     if data.consts.train_names.is_empty() {
@@ -42,10 +59,43 @@ pub fn validate(data: &Data) -> UmaResult<()> {
             ),
         ));
     }
+    if data.consts.hint_event_value.len() < 5 {
+        return Err(field(
+            "constants.json/hint_event_value",
+            format!("红点属性事件数值数量 {} 至少应为 5", data.consts.hint_event_value.len()),
+        ));
+    }
+    if data.consts.rest_probs.is_empty() {
+        return Err(field("constants.json/rest_probs", "休息概率权重为空"));
+    }
+    if let Some(&bad) = data.consts.rest_probs.iter().find(|&&w| w < 0) {
+        return Err(field("constants.json/rest_probs", format!("休息概率权重含负数: {bad}")));
+    }
+    let rest_prob_sum: i64 = data.consts.rest_probs.iter().map(|&w| i64::from(w)).sum();
+    if rest_prob_sum <= 0 {
+        return Err(field(
+            "constants.json/rest_probs",
+            format!("休息概率权重之和 {rest_prob_sum} 必须为正数"),
+        ));
+    }
+    let mut event_prob_sum = 0.0_f64;
     for key in ["card_event", "uma_event", "drop_motivation"] {
-        if !data.consts.event_probs.contains_key(key) {
+        let Some(&prob) = data.consts.event_probs.get(key) else {
             return Err(field(format!("constants.json/event_probs/{key}"), "缺少随机事件分布键"));
+        };
+        if !prob.is_finite() || prob < 0.0 {
+            return Err(field(
+                format!("constants.json/event_probs/{key}"),
+                format!("随机事件概率 {prob} 应为有限非负数"),
+            ));
         }
+        event_prob_sum += prob;
+    }
+    if !event_prob_sum.is_finite() || event_prob_sum > 1.0 {
+        return Err(field(
+            "constants.json/event_probs",
+            format!("随机事件概率之和 {event_prob_sum} 应为有限值且不超过 1.0"),
+        ));
     }
     for (id, uma) in &data.uma {
         for &race in &uma.races {
