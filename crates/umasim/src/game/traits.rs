@@ -417,7 +417,7 @@ pub trait Game: Clone + TrainingValueSource {
     }
     /// 重新分配所有人头（按人头类型顺序）
     fn distribute_all(&mut self, rng: &mut impl Rng) -> Result<()> {
-        let sequence = vec![
+        const SEQUENCE: [PersonType; 6] = [
             PersonType::Yayoi,
             PersonType::Reporter,
             PersonType::ScenarioCard,
@@ -426,7 +426,7 @@ pub trait Game: Clone + TrainingValueSource {
             PersonType::Npc,
         ];
         self.reset_distribution();
-        for ty in sequence {
+        for ty in SEQUENCE {
             for i in 0..self.persons().len() {
                 if self.persons()[i].person_type() == ty && self.person_is_available(i) {
                     // NPC 必定出现：跳过不在判定（absent_weight 对 Npc 返回 0 双保险）
@@ -446,21 +446,17 @@ pub trait Game: Clone + TrainingValueSource {
     /// **红点等级**（`hint_level`）是另外两套机制，不在这里处理。
     fn distribute_hint(&mut self, rng: &mut impl Rng) -> Result<()> {
         let base_hint_rate = Data::get()?.consts.base_hint_rate / 100.0;
-        // 人头下标 ≠ 卡组下标：预抽 (card_id, hint 概率加成)，循环内按 card_id 反查
-        let hint_probs: Vec<(u32, i32)> = self
-            .deck()
-            .iter()
-            .map(|card| (card.card_id, card.card_value().hint_prob_increase))
-            .collect();
-        for person in self.persons_mut() {
-            if person.person_type() == PersonType::Card {
-                let bonus = person
+        // 人头下标 ≠ 卡组下标：按索引遍历，循环内按 card_id 直查卡组，避免临时 Vec 分配与借用冲突
+        for i in 0..self.persons().len() {
+            if self.persons()[i].person_type() == PersonType::Card {
+                let bonus = self.persons()[i]
                     .card_id()
-                    .and_then(|cid| hint_probs.iter().find(|(id, _)| *id == cid))
-                    .map_or(0, |(_, bonus)| *bonus);
+                    .and_then(|cid| self.deck().iter().find(|card| card.card_id == cid))
+                    .map_or(0, |card| card.card_value().hint_prob_increase);
                 // 防御：发生率必须落在 [0, 1]（剧本改基础率 / 词条越界时不让抽签 panic）
                 let hint_prob = (base_hint_rate * ((100 + bonus) as f64 / 100.0)).clamp(0.0, 1.0);
-                person.set_hint(rng.random_bool(hint_prob));
+                let hint = rng.random_bool(hint_prob);
+                self.persons_mut()[i].set_hint(hint);
             }
         }
         Ok(())
@@ -722,7 +718,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use rand::SeedableRng;
+    use rand::{RngCore, SeedableRng};
     use rand_distr::weighted::WeightedIndex;
 
     use super::*;
@@ -844,24 +840,55 @@ mod tests {
         deck: Vec<SupportCard>,
     }
 
-    /// 桩用空人头
-    #[derive(Debug, Clone, PartialEq, Default)]
+    /// 桩用人头（默认 NPC，可按需配置类型 / 训练位 / card_id）
+    #[derive(Debug, Clone, PartialEq)]
     struct LevelPerson {
+        person_type: PersonType,
+        person_index: i32,
+        train_type: i32,
+        friendship: i32,
         hint: bool,
+        card_id: Option<u32>,
+    }
+
+    impl Default for LevelPerson {
+        fn default() -> Self {
+            Self {
+                person_type: PersonType::Npc,
+                person_index: 0,
+                train_type: -1,
+                friendship: 0,
+                hint: false,
+                card_id: None,
+            }
+        }
+    }
+
+    impl LevelPerson {
+        fn new(person_type: PersonType, person_index: i32, train_type: i32, card_id: Option<u32>) -> Self {
+            Self {
+                person_type,
+                person_index,
+                train_type,
+                friendship: 0,
+                hint: false,
+                card_id,
+            }
+        }
     }
 
     impl Person for LevelPerson {
         fn person_type(&self) -> PersonType {
-            PersonType::Npc
+            self.person_type
         }
         fn person_index(&self) -> i32 {
-            0
+            self.person_index
         }
         fn train_type(&self) -> i32 {
-            -1
+            self.train_type
         }
         fn friendship(&self) -> i32 {
-            0
+            self.friendship
         }
         fn hint(&self) -> bool {
             self.hint
@@ -869,9 +896,11 @@ mod tests {
         fn set_hint(&mut self, hint: bool) {
             self.hint = hint;
         }
-        fn set_friendship(&mut self, _friendship: i32) {}
+        fn set_friendship(&mut self, friendship: i32) {
+            self.friendship = friendship;
+        }
         fn card_id(&self) -> Option<u32> {
-            None
+            self.card_id
         }
     }
 
@@ -1170,6 +1199,215 @@ mod tests {
         assert_eq!(custom_parts.pt, default_parts.pt + 500);
         assert_eq!(custom.calc_score()?, default_score + 500);
         assert_ne!(custom.calc_score()?, custom.uma().calc_score()?);
+        Ok(())
+    }
+
+    /// 构造分布测试用桩：5 个训练槽，指定卡组与人头列表
+    fn dist_game(deck: Vec<SupportCard>, persons: Vec<LevelPerson>) -> LevelGame {
+        let mut game = level_game(1);
+        game.distribution = vec![Vec::new(); 5];
+        game.deck = deck;
+        game.persons = persons;
+        game
+    }
+
+    /// 参考实现（原 `Vec<(u32, i32)>` 语义）：用于逐位核对 `distribute_hint` 的零 RNG 漂移
+    fn reference_distribute_hint(game: &mut LevelGame, rng: &mut impl Rng) -> Result<()> {
+        let base_hint_rate = Data::get()?.consts.base_hint_rate / 100.0;
+        let hint_probs: Vec<(u32, i32)> = game
+            .deck()
+            .iter()
+            .map(|card| (card.card_id, card.card_value().hint_prob_increase))
+            .collect();
+        for person in game.persons_mut() {
+            if person.person_type() == PersonType::Card {
+                let bonus = person
+                    .card_id()
+                    .and_then(|cid| hint_probs.iter().find(|(id, _)| *id == cid))
+                    .map_or(0, |(_, bonus)| *bonus);
+                let hint_prob = (base_hint_rate * ((100 + bonus) as f64 / 100.0)).clamp(0.0, 1.0);
+                person.set_hint(rng.random_bool(hint_prob));
+            }
+        }
+        Ok(())
+    }
+
+    /// 验证 `Game::distribute_all` 按固定人头类型顺序分发、NPC 必出现，且与逐类型分发 RNG 消费完全一致
+    #[test]
+    fn test_distribute_all_order_and_determinism() -> Result<()> {
+        use umaai_core::testing::data_root;
+        Data::init(data_root()?)?;
+
+        let standard_ids = [302424, 302464, 302484, 302564, 302574, 302644];
+        let deck: Vec<SupportCard> = standard_ids
+            .iter()
+            .map(|&id| SupportCard::new(id))
+            .collect::<Result<_>>()?;
+
+        // 故意打乱 persons 中各 PersonType 顺序，验证分发严格按 SEQUENCE 类型顺序执行
+        let mut persons = vec![
+            LevelPerson::new(PersonType::Npc, 0, -1, None),
+            LevelPerson::new(PersonType::Card, 1, 0, Some(deck[0].card_id)),
+            LevelPerson::new(PersonType::TeamCard, 2, 5, None),
+            LevelPerson::new(PersonType::ScenarioCard, 3, 5, None),
+            LevelPerson::new(PersonType::Reporter, 4, -1, None),
+            LevelPerson::new(PersonType::Yayoi, 5, -1, None),
+            LevelPerson::new(PersonType::Card, 6, 1, Some(deck[1].card_id)),
+        ];
+        // 预设旧 hint，确认 distribute_all 先 reset_distribution 清空
+        persons[1].set_hint(true);
+
+        for seed in 42..62u64 {
+            let mut game_actual = dist_game(deck.clone(), persons.clone());
+            game_actual.distribution[0].push(99);
+            let mut game_ref = game_actual.clone();
+
+            let mut rng_actual = StdRng::seed_from_u64(seed);
+            let mut rng_ref = StdRng::seed_from_u64(seed);
+
+            game_actual.distribute_all(&mut rng_actual)?;
+
+            // 按原 Vec 顺序手动调用 distribute_person 作为对照
+            game_ref.reset_distribution();
+            for ty in [
+                PersonType::Yayoi,
+                PersonType::Reporter,
+                PersonType::ScenarioCard,
+                PersonType::TeamCard,
+                PersonType::Card,
+                PersonType::Npc,
+            ] {
+                for i in 0..game_ref.persons().len() {
+                    if game_ref.persons()[i].person_type() == ty && game_ref.person_is_available(i) {
+                        let allow_absent = game_ref.persons()[i].person_type() != PersonType::Npc;
+                        game_ref.distribute_person(i as i32, allow_absent, &mut rng_ref)?;
+                    }
+                }
+            }
+
+            assert_eq!(
+                game_actual.distribution(),
+                game_ref.distribution(),
+                "seed={seed}: distribute_all 分布必须逐位一致"
+            );
+            assert_eq!(
+                rng_actual.next_u64(),
+                rng_ref.next_u64(),
+                "seed={seed}: distribute_all RNG 状态必须零漂移"
+            );
+            assert!(!game_actual.persons()[1].hint(), "reset_distribution 应清空旧 hint");
+            let npc_placed = game_actual.distribution().iter().any(|slot| slot.contains(&0));
+            assert!(npc_placed, "seed={seed}: NPC 必须出现在某个训练槽中");
+            assert!(
+                !game_actual.distribution().iter().any(|slot| slot.contains(&99)),
+                "reset_distribution 应清空旧分布"
+            );
+        }
+        Ok(())
+    }
+
+    /// 验证 `Game::distribute_hint` 在标准卡组、空卡组与超 6 张卡组下与原实现逐位等价且零 RNG 漂移
+    #[test]
+    fn test_distribute_hint_standard_empty_and_large_deck() -> Result<()> {
+        use umaai_core::testing::data_root;
+        Data::init(data_root()?)?;
+
+        let standard_ids = [302424, 302464, 302484, 302564, 302574, 302644];
+        let standard_deck: Vec<SupportCard> = standard_ids
+            .iter()
+            .map(|&id| SupportCard::new(id))
+            .collect::<Result<_>>()?;
+
+        // 1. 标准 6 卡组：含非 Card 人头、重复 card_id、缺失 card_id
+        let mut standard_persons: Vec<LevelPerson> = standard_deck
+            .iter()
+            .enumerate()
+            .map(|(i, c)| LevelPerson::new(PersonType::Card, i as i32, c.card_type, Some(c.card_id)))
+            .collect();
+        standard_persons.push(LevelPerson::new(
+            PersonType::Card,
+            6,
+            standard_deck[0].card_type,
+            Some(standard_deck[0].card_id),
+        ));
+        standard_persons.push(LevelPerson::new(PersonType::Card, 7, 0, None));
+        let mut yayoi = LevelPerson::new(PersonType::Yayoi, 8, -1, None);
+        yayoi.set_hint(true);
+        standard_persons.push(yayoi);
+        let mut npc = LevelPerson::new(PersonType::Npc, 9, -1, None);
+        npc.set_hint(false);
+        standard_persons.push(npc);
+
+        // 2. 空卡组：所有 Card 人头按 bonus=0 抽签，不 panic
+        let empty_deck: Vec<SupportCard> = Vec::new();
+        let empty_persons = vec![
+            LevelPerson::new(PersonType::Card, 0, 0, Some(30242)),
+            LevelPerson::new(PersonType::Card, 1, 1, None),
+            LevelPerson::new(PersonType::Yayoi, 2, -1, None),
+        ];
+
+        // 3. 超 6 张卡组（8 张卡）：验证索引 >= 6 的支援卡也能直查匹配到 hint_prob_increase
+        let mut large_deck = standard_deck.clone();
+        let existing: std::collections::HashSet<u32> = large_deck.iter().map(|c| c.card_id).collect();
+        let mut extra_ids: Vec<u32> = Data::get()?
+            .card
+            .iter()
+            .filter_map(|(cid_str, data)| {
+                let cid = cid_str.parse::<u32>().ok()?;
+                (!existing.contains(&cid) && data.card_value[4].hint_prob_increase > 0).then_some(cid)
+            })
+            .collect();
+        extra_ids.sort_unstable();
+        assert!(extra_ids.len() >= 2, "测试数据应至少包含 2 张带 hint 加成的额外支援卡");
+        for &cid in &extra_ids[..2] {
+            large_deck.push(SupportCard::new(cid * 10 + 4)?);
+        }
+        assert!(large_deck.len() > 6, "超 6 卡组长度应大于 6");
+        let large_persons: Vec<LevelPerson> = large_deck
+            .iter()
+            .enumerate()
+            .map(|(i, c)| LevelPerson::new(PersonType::Card, i as i32, c.card_type, Some(c.card_id)))
+            .collect();
+
+        let cases = [
+            ("standard_6", standard_deck, standard_persons),
+            ("empty_0", empty_deck, empty_persons),
+            ("large_8", large_deck, large_persons),
+        ];
+
+        for (label, deck, persons) in cases {
+            for seed in 100..130u64 {
+                let mut game_actual = dist_game(deck.clone(), persons.clone());
+                let mut game_ref = game_actual.clone();
+                let mut rng_actual = StdRng::seed_from_u64(seed);
+                let mut rng_ref = StdRng::seed_from_u64(seed);
+
+                game_actual.distribute_hint(&mut rng_actual)?;
+                reference_distribute_hint(&mut game_ref, &mut rng_ref)?;
+
+                let hints_actual: Vec<bool> = game_actual.persons().iter().map(|p| p.hint()).collect();
+                let hints_ref: Vec<bool> = game_ref.persons().iter().map(|p| p.hint()).collect();
+                assert_eq!(
+                    hints_actual, hints_ref,
+                    "case={label} seed={seed}: distribute_hint 结果必须逐位一致"
+                );
+                assert_eq!(
+                    rng_actual.next_u64(),
+                    rng_ref.next_u64(),
+                    "case={label} seed={seed}: distribute_hint RNG 状态必须零漂移"
+                );
+                // 非 Card 人头的 hint 必须保持原值不被改写
+                for (orig, after) in persons.iter().zip(game_actual.persons().iter()) {
+                    if orig.person_type() != PersonType::Card {
+                        assert_eq!(
+                            after.hint(),
+                            orig.hint(),
+                            "case={label} seed={seed}: 非 Card 人头 hint 不应被修改"
+                        );
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
