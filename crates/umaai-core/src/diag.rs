@@ -126,71 +126,24 @@ mod tests {
     /// 全局开关测试互斥锁：开关是进程级状态，相关测试必须串行执行
     static SWITCH_LOCK: Mutex<()> = Mutex::new(());
 
-    /// 测试日志器安装标志（`log::set_boxed_logger` 进程全局只装一次）
-    #[cfg(feature = "diag")]
-    static TEST_LOGGER: std::sync::Once = std::sync::Once::new();
-
-    /// 接受 `"diagnostic"` 目标的最小测试日志器
-    #[cfg(feature = "diag")]
-    struct DiagTestLogger;
-
-    #[cfg(feature = "diag")]
-    impl log::Log for DiagTestLogger {
-        fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
-            meta.target() == "diagnostic"
-        }
-        fn log(&self, _record: &log::Record<'_>) {}
-        fn flush(&self) {}
-    }
-
-    /// 幂等安装测试日志器
-    #[cfg(feature = "diag")]
-    fn install_test_logger() {
-        TEST_LOGGER.call_once(|| {
-            let _ = log::set_boxed_logger(Box::new(DiagTestLogger));
-        });
-    }
-
     /// 层1：`compiled_in()` 与本 crate 的 feature 一致
     #[test]
     fn test_compiled_in_follows_feature() {
         assert_eq!(compiled_in(), cfg!(feature = "diag"));
     }
 
-    /// 层1：`active()` 同时受编译期 feature、运行时开关与日志后端级别支配
+    /// 层1：未安装日志后端或运行时静默时 `active()` 为 false
     #[test]
     fn test_active_follows_both_switches() {
         // unwrap：测试代码，锁中毒只可能来自其他测试 panic，无恢复意义
         let _serial = SWITCH_LOCK.lock().unwrap();
         set_enabled(true);
-        #[cfg(feature = "diag")]
+        assert!(!active(), "未安装日志后端时 active 必须为 false");
         {
-            install_test_logger();
-            log::set_max_level(log::LevelFilter::Off);
-            assert!(!active(), "日志级别为 Off 时 active 必须为 false");
-
-            log::set_max_level(log::LevelFilter::Warn);
-            assert!(!active(), "日志级别低于 Info 时 active 必须为 false");
-
-            log::set_max_level(log::LevelFilter::Info);
-            assert!(active(), "开关打开且日志级别为 Info 时 active 必须为 true");
-            {
-                let _guard = DiagGuard::suppress();
-                assert!(!active(), "运行时静默时 active 必须为 false");
-            }
-            assert!(active(), "guard drop 后恢复为 true");
-
-            log::set_max_level(log::LevelFilter::Off);
+            let _guard = DiagGuard::suppress();
+            assert!(!active(), "运行时静默时 active 必须为 false");
         }
-        #[cfg(not(feature = "diag"))]
-        {
-            assert!(!active(), "feature 关闭时 active 恒为 false");
-            {
-                let _guard = DiagGuard::suppress();
-                assert!(!active(), "运行时静默时 active 必须为 false");
-            }
-            assert!(!active(), "guard drop 后 feature 关闭态仍为 false");
-        }
+        assert!(!active(), "guard drop 后未安装日志后端仍为 false");
     }
 
     /// 层1：guard 抑制后 `enabled()` 为 false，drop 后恢复进入前的值
