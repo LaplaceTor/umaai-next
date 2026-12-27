@@ -395,18 +395,23 @@ impl BaseGame {
         let card = persons[person_index]
             .card_id()
             .and_then(|cid| self.deck.iter().position(|c| c.card_id == cid));
-        let (hint_level, hint_count) = match card {
+        let (base_level, hint_count) = match card {
             Some(idx) => {
-                let level = (1 + self.deck[idx].card_value().hint_level)
-                    .min(5)
-                    .min(max_hint - self.deck[idx].total_hints);
+                let level = (1 + self.deck[idx].card_value().hint_level).min(5);
                 let count = 1 + self.deck[idx].calc_threshold_effect(&self.deck).hint_count_bonus;
                 (level, count)
             }
             None => (1, 1),
         };
         for _ in 0..hint_count {
-            let mut hint_event = if rng.random_bool(attr_prob) || hint_level == 0 {
+            let hint_level = match card {
+                Some(idx) => {
+                    let remaining = (max_hint - self.deck[idx].total_hints).max(0);
+                    base_level.min(remaining)
+                }
+                None => base_level,
+            };
+            let mut hint_event = if rng.random_bool(attr_prob) || hint_level <= 0 {
                 // 红点提供属性；超过单卡累计上限时也只能提供属性
                 crate::game::hint_attr_event(persons[person_index].train_type() as usize, person_index)?
             } else {
@@ -966,6 +971,114 @@ mod tests {
         let event = game.unresolved_events.last().context("应有红点事件")?;
         assert!(event.name.contains("属性"), "超限只给属性红点: {}", event.name);
         assert_eq!(game.deck[0].total_hints, max_hint, "超限不再累计");
+        Ok(())
+    }
+
+    /// 层1：do_hint 多次红点在接近单卡上限时逐次重算剩余额度，避免超限溢出
+    #[test]
+    fn test_do_hint_multi_hit_partial_saturation() -> Result<()> {
+        use anyhow::Context;
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+
+        use crate::game::InheritInfo;
+        use crate::game::base::basic::BasicGame;
+        use crate::testutil::{DECK, RACE_GRADES, UMA_ID};
+
+        Data::init(data_root()?)?;
+        let attr_prob = Data::get()?.event_prob("hint_attr")?;
+        let max_hint = Data::get()?.consts.max_hint_per_card;
+        let seed = (0..1024)
+            .find(|&s| {
+                let mut r = StdRng::seed_from_u64(s);
+                !r.random_bool(attr_prob) && !r.random_bool(attr_prob)
+            })
+            .context("应存在连续两次落技能档的种子")?;
+
+        let mut deck = DECK;
+        deck[0] = 303174;
+        let mut game = BasicGame::newgame(UMA_ID, &deck, InheritInfo::default(), &RACE_GRADES)?;
+        game.add_friendship(0, 80);
+        assert!(game.deck[0].friendship >= 80, "羁绊已同步到卡面并跨过门槛");
+        game.deck[0].total_hints = max_hint - 2;
+
+        let before = game.unresolved_events.len();
+        let mut rng = StdRng::seed_from_u64(seed);
+        game.base.do_hint(&game.persons, 0, &mut rng)?;
+
+        assert_eq!(game.unresolved_events.len() - before, 2, "羁绊达门槛 → 发生 2 次");
+        assert_eq!(game.deck[0].total_hints, max_hint, "多次红点后累计不应超过单卡上限");
+        let first = &game.unresolved_events[before];
+        let second = &game.unresolved_events[before + 1];
+        assert!(
+            first.name.starts_with("Hint - 技能"),
+            "第 1 次应为技能红点: {}",
+            first.name
+        );
+        assert_eq!(first.choices[0][0].value.hint_level, 2, "第 1 次应截断为剩余额度 2");
+        assert!(
+            second.name.contains("属性"),
+            "第 2 次剩余额度归零应回退属性红点: {}",
+            second.name
+        );
+        Ok(())
+    }
+
+    /// 层1：do_hint 在达上限或已超上限后再次触发仅给属性红点、不产生负等级且不扣减累计
+    #[test]
+    fn test_do_hint_multi_hit_post_saturation_and_pre_overflowed_guard() -> Result<()> {
+        use anyhow::Context;
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+
+        use crate::game::InheritInfo;
+        use crate::game::base::basic::BasicGame;
+        use crate::testutil::{DECK, RACE_GRADES, UMA_ID};
+
+        Data::init(data_root()?)?;
+        let attr_prob = Data::get()?.event_prob("hint_attr")?;
+        let max_hint = Data::get()?.consts.max_hint_per_card;
+        let seed = (0..1024)
+            .find(|&s| {
+                let mut r = StdRng::seed_from_u64(s);
+                !r.random_bool(attr_prob) && !r.random_bool(attr_prob)
+            })
+            .context("应存在连续两次落技能档的种子")?;
+
+        let mut deck = DECK;
+        deck[0] = 303174;
+        let mut game = BasicGame::newgame(UMA_ID, &deck, InheritInfo::default(), &RACE_GRADES)?;
+        game.add_friendship(0, 80);
+
+        // 先从接近上限触发一次，再于满额后再次触发
+        game.deck[0].total_hints = max_hint - 2;
+        let mut rng1 = StdRng::seed_from_u64(seed);
+        game.base.do_hint(&game.persons, 0, &mut rng1)?;
+
+        let before_second = game.unresolved_events.len();
+        let total_before_second = game.deck[0].total_hints;
+        let mut rng2 = StdRng::seed_from_u64(seed);
+        game.base.do_hint(&game.persons, 0, &mut rng2)?;
+        let second_events = &game.unresolved_events[before_second..];
+        assert_eq!(second_events.len(), 2, "二次触发仍发生 2 次");
+        for ev in second_events {
+            assert!(ev.name.contains("属性"), "满额后只给属性红点: {}", ev.name);
+            assert!(ev.choices[0][0].value.hint_level >= 0, "不得产生负红点等级");
+        }
+        assert!(game.deck[0].total_hints >= total_before_second, "满额后累计不得减少");
+
+        // 预设已超上限状态（max_hint + 3），再次触发也必须只给属性且不扣减累计
+        game.deck[0].total_hints = max_hint + 3;
+        let before_overflow = game.unresolved_events.len();
+        let mut rng3 = StdRng::seed_from_u64(seed);
+        game.base.do_hint(&game.persons, 0, &mut rng3)?;
+        let overflow_events = &game.unresolved_events[before_overflow..];
+        assert_eq!(overflow_events.len(), 2, "已超限状态仍发生 2 次");
+        for ev in overflow_events {
+            assert!(ev.name.contains("属性"), "已超限后只给属性红点: {}", ev.name);
+            assert!(ev.choices[0][0].value.hint_level >= 0, "已超限不得产生负红点等级");
+        }
+        assert_eq!(game.deck[0].total_hints, max_hint + 3, "已超限状态累计不得减少");
         Ok(())
     }
 
