@@ -21,7 +21,10 @@ use std::{collections::BTreeMap, fs, path::Path};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use umasim::{game::InheritInfo, search::SearchConfig};
+use umasim::{
+    game::InheritInfo,
+    search::{SearchConfig, SearchScheme},
+};
 
 /// 配置文件名：数据根内是**默认层**（字段齐全、单一真源），宿主目录内是**覆盖层**（字段可选）
 pub const CONFIG_FILE: &str = "ai_config.toml";
@@ -338,6 +341,7 @@ struct SearchOverlay {
     expected_search_stdev: Option<f64>,
     record_ordered_rollouts: Option<bool>,
     pt_favor_rate: Option<f64>,
+    scheme: Option<SearchScheme>,
 }
 
 impl SearchOverlay {
@@ -368,6 +372,9 @@ impl SearchOverlay {
         }
         if let Some(v) = self.pt_favor_rate {
             cfg.pt_favor_rate = v;
+        }
+        if let Some(v) = self.scheme {
+            cfg.scheme = v;
         }
     }
 }
@@ -450,6 +457,7 @@ runs = 1
 race_grades = "standard"
 
 [search]
+scheme = {{ kind = "race" }}
 search_n = 1024
 max_depth = 0
 radical_factor_max = 50.0
