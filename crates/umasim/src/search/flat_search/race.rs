@@ -62,16 +62,19 @@ where
         target_n: usize,
         record_ordered: bool,
     ) -> Result<Self> {
+        let target_n = target_n.max(1);
         let mut run = RaceRun {
             runtime,
             game,
             root,
             rollout,
-            target_n: target_n.max(1),
+            target_n,
             record_ordered,
-            action_results: (0..num_candidates).map(|_| ActionResult::new()).collect(),
+            action_results: (0..num_candidates)
+                .map(|_| ActionResult::with_capacity(target_n))
+                .collect(),
             terminal_results: (0..num_candidates).map(|_| T::Stats::default()).collect(),
-            ordered_scores: (0..num_candidates).map(|_| Vec::new()).collect(),
+            ordered_scores: (0..num_candidates).map(|_| Vec::with_capacity(target_n)).collect(),
             planned: vec![0; num_candidates],
             failed: vec![0; num_candidates],
             alive: (0..num_candidates).collect(),

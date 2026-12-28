@@ -3,9 +3,8 @@
 //! 单轴评分分布统计与搜索输出。排序只用一条评分口径（见 `FlatSearchGame::search_score`），
 //! 终局多维观测另由 `search::terminal` 承载，两者互不影响。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use anyhow::{Result, ensure};
@@ -19,8 +18,8 @@ use super::terminal::NoTerminalStats;
 /// 「同分样本共用一个排名中点」实现，与旧直方图逐位一致；不再受分数上界约束。
 #[derive(Debug, Clone)]
 pub struct ActionResult {
-    /// 分数桶（非负、按整数截断；分数 → 次数，按分数升序迭代）
-    buckets: BTreeMap<u32, u32>,
+    /// 非负整数截断后的分数样本（按需惰性排序）
+    scores: RefCell<Vec<u32>>,
     /// 模拟次数
     num: u32,
     /// 分数总和
@@ -44,8 +43,13 @@ impl Default for ActionResult {
 impl ActionResult {
     /// 创建空的搜索结果
     pub fn new() -> Self {
+        Self::with_capacity(0)
+    }
+
+    /// 创建空的搜索结果并预留样本容量
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
-            buckets: BTreeMap::new(),
+            scores: RefCell::new(Vec::with_capacity(capacity)),
             num: 0,
             sum: 0.0,
             sum_sq: 0.0,
@@ -57,14 +61,14 @@ impl ActionResult {
 
     /// 加入一次模拟结果
     ///
-    /// 样本按非负整数截断保存（与旧直方图的桶口径一致）；均值 / 标准差仍用原始分数。
+    /// 样本按非负整数截断保存；均值 / 标准差仍用原始分数。
     pub fn add(&mut self, score: f64) {
         self.num += 1;
         self.sum += score;
         self.sum_sq += score * score;
         self.min_score = self.min_score.min(score);
         self.max_score = self.max_score.max(score);
-        *self.buckets.entry(score.max(0.0) as u32).or_insert(0) += 1;
+        self.scores.get_mut().push(score.max(0.0) as u32);
         self.cached_weighted.set(None);
     }
 
@@ -135,20 +139,27 @@ impl ActionResult {
     /// 不含缓存的加权平均分计算
     ///
     /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权。
-    /// 按分数桶升序迭代（桶内计数直接给出同分组大小），不再每次 clone + 排序原始样本；
-    /// 浮点累加顺序与排序版逐项相同，结果逐位一致。
+    /// 每次计算原地执行一次不稳定排序，随后按升序扫描连续同分组，
+    /// 浮点累加顺序逐项一致。
     fn compute_weighted_mean(&self, radical_factor: f64) -> f64 {
+        let mut scores = self.scores.borrow_mut();
+        scores.sort_unstable();
         let n_inv = 1.0 / self.num as f64;
         let mut index = 0usize;
         let mut weighted_sum = 0.0;
         let mut weight_total = 0.0;
-        for (&score, &count) in &self.buckets {
-            let count = f64::from(count);
+        while index < scores.len() {
+            let score = scores[index];
+            let mut end = index + 1;
+            while end < scores.len() && scores[end] == score {
+                end += 1;
+            }
+            let count = (end - index) as f64;
             let rank_ratio = (index as f64 + 0.5 * count) * n_inv;
             let weight = rank_ratio.powf(radical_factor);
             weighted_sum += weight * count * f64::from(score);
             weight_total += weight * count;
-            index += count as usize;
+            index = end;
         }
 
         if weight_total > 0.0 {
@@ -384,6 +395,28 @@ mod tests {
             points += n;
         }
         assert!(points >= 50_000, "样本点不足：{points}");
+    }
+
+    /// 层1：查询后再 add 仍按最新样本重排，与一次性构造逐位一致
+    #[test]
+    fn test_weighted_mean_resorts_after_later_adds() {
+        let mut incremental = ActionResult::new();
+        incremental.add(10.0);
+        assert!(incremental.weighted_mean(1.0) > 0.0, "先触发一次加权计算");
+        incremental.add(30.0);
+        incremental.add(20.0);
+
+        let mut batch = ActionResult::new();
+        for score in [10.0, 30.0, 20.0] {
+            batch.add(score);
+        }
+        for rf in [0.0, 0.5, 1.0, 2.5] {
+            assert_eq!(
+                incremental.weighted_mean(rf).to_bits(),
+                batch.weighted_mean(rf).to_bits(),
+                "rf={rf}"
+            );
+        }
     }
 
     /// 层1：等频双峰按排名加权，桶边界沿用钳位口径
