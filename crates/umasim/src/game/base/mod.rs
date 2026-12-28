@@ -395,18 +395,23 @@ impl BaseGame {
         let card = persons[person_index]
             .card_id()
             .and_then(|cid| self.deck.iter().position(|c| c.card_id == cid));
-        let (hint_level, hint_count) = match card {
+        let (base_level, hint_count) = match card {
             Some(idx) => {
-                let level = (1 + self.deck[idx].card_value().hint_level)
-                    .min(5)
-                    .min(max_hint - self.deck[idx].total_hints);
+                let level = (1 + self.deck[idx].card_value().hint_level).min(5);
                 let count = 1 + self.deck[idx].calc_threshold_effect(&self.deck).hint_count_bonus;
                 (level, count)
             }
             None => (1, 1),
         };
         for _ in 0..hint_count {
-            let mut hint_event = if rng.random_bool(attr_prob) || hint_level == 0 {
+            let hint_level = match card {
+                Some(idx) => {
+                    let remaining = (max_hint - self.deck[idx].total_hints).max(0);
+                    base_level.min(remaining)
+                }
+                None => base_level,
+            };
+            let mut hint_event = if rng.random_bool(attr_prob) || hint_level <= 0 {
                 // 红点提供属性；超过单卡累计上限时也只能提供属性
                 crate::game::hint_attr_event(persons[person_index].train_type() as usize, person_index)?
             } else {
