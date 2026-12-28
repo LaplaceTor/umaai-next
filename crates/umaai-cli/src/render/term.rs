@@ -75,7 +75,8 @@ pub fn wrap_display(text: &str, width: usize) -> Vec<String> {
         if c == '\u{1b}' {
             // ANSI 转义序列整段带走，不计宽也不拆行
             cur.push(c);
-            if chars.peek() == Some(&'[') {
+            if chars.next_if_eq(&'[').is_some() {
+                cur.push('[');
                 for n in chars.by_ref() {
                     cur.push(n);
                     if ('\u{40}'..='\u{7e}').contains(&n) {
