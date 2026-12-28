@@ -817,10 +817,11 @@ where
         sim_game.apply_root_action(action, rng)?;
         // 根动作可能停在阶段中途（如教诲分配），由剧本补完剩余阶段逻辑
         sim_game.finish_root_stage(action, &self.rollout_trainer, rng)?;
-        while sim_game.next() {
-            sim_game.run_stage(&self.rollout_trainer, rng)?;
+        if sim_game.next() {
+            sim_game.run_full_game(&self.rollout_trainer, rng)?;
+        } else {
+            sim_game.on_simulation_end(&self.rollout_trainer, rng)?;
         }
-        sim_game.on_simulation_end(&self.rollout_trainer, rng)?;
         Ok(RolloutOutcome {
             score: sim_game.search_score(self.config.pt_favor_rate)?,
             terminal: extract(&sim_game),

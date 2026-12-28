@@ -13,7 +13,7 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use umaai_core::gamedata::EventData;
-use umaai_core::rng::StrategyRng;
+use umaai_core::rng::{StrategyRng, StreamTag};
 use umaai_core::{AttributeArray, Data, Ill};
 
 use crate::game::base::{BaseAction, BaseGame, BasePerson, BasicStage, RuleStreams};
@@ -200,6 +200,73 @@ impl BasicGame {
         Ok(ret)
     }
 
+    #[inline]
+    fn stage_begin<T: Trainer<Self>>(&mut self, trainer: &T, decision: &mut StdRng, s: &mut RuleStreams) -> Result<()> {
+        let mut events = self.generate_events(&mut s.event);
+        // 友人强制事件
+        if self.friend.out_state == FriendOutState::AfterUnlock {
+            if self.turn == 24 {
+                events.push(Data::get()?.events.friend_events["newyear"].clone());
+            } else if self.turn == 77 {
+                self.unresolved_events
+                    .push(Data::get()?.events.friend_events["end"].clone());
+            }
+        }
+        // 抽签事件
+        if self.turn == 48 {
+            self.unresolved_events
+                .push(Data::get()?.system_event("ticket")?.clone());
+        }
+        // 育成结束事件
+        if self.turn == 77 {
+            self.unresolved_events
+                .push(Data::get()?.system_event("ending")?.clone());
+        }
+        // 执行回合前事件
+        for event in &events {
+            self.run_event(event, trainer, decision, &mut s.event)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn stage_distribute(&mut self, s: &mut RuleStreams) -> Result<()> {
+        if self.is_race_turn() {
+            self.reset_distribution();
+        } else {
+            self.distribute_all(&mut s.turn_fixed)?;
+            self.distribute_hint(&mut s.turn_fixed)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn stage_train<T: Trainer<Self>>(
+        &mut self,
+        trainer: &T,
+        decision: &mut StdRng,
+        strategy: &mut StrategyRng,
+    ) -> Result<()> {
+        let actions = self.list_actions()?;
+        let selection = trainer.select_action(self, &actions, decision)?;
+        // 动作结算走策略流：与训练员抽签分开，改决策流消耗不会位移结算随机
+        self.apply_action(&actions[selection], strategy)
+    }
+
+    #[inline]
+    fn stage_after_train<T: Trainer<Self>>(
+        &mut self,
+        trainer: &T,
+        decision: &mut StdRng,
+        s: &mut RuleStreams,
+    ) -> Result<()> {
+        let after_events = std::mem::take(&mut self.unresolved_events);
+        for event in &after_events {
+            self.run_event(event, trainer, decision, &mut s.event)?;
+        }
+        Ok(())
+    }
+
     /// 单阶段推进：流已按轴取出，本函数只按阶段分派
     fn stage_body<T: Trainer<Self>>(
         &mut self,
@@ -209,52 +276,10 @@ impl BasicGame {
         strategy: &mut StrategyRng,
     ) -> Result<()> {
         match self.stage {
-            BasicStage::Begin => {
-                let mut events = self.generate_events(&mut s.event);
-                // 友人强制事件
-                if self.friend.out_state == FriendOutState::AfterUnlock {
-                    if self.turn == 24 {
-                        events.push(Data::get()?.events.friend_events["newyear"].clone());
-                    } else if self.turn == 77 {
-                        self.unresolved_events
-                            .push(Data::get()?.events.friend_events["end"].clone());
-                    }
-                }
-                // 抽签事件
-                if self.turn == 48 {
-                    self.unresolved_events
-                        .push(Data::get()?.system_event("ticket")?.clone());
-                }
-                // 育成结束事件
-                if self.turn == 77 {
-                    self.unresolved_events
-                        .push(Data::get()?.system_event("ending")?.clone());
-                }
-                // 执行回合前事件
-                for event in &events {
-                    self.run_event(event, trainer, decision, &mut s.event)?;
-                }
-            }
-            BasicStage::Distribute => {
-                if self.is_race_turn() {
-                    self.reset_distribution();
-                } else {
-                    self.distribute_all(&mut s.turn_fixed)?;
-                    self.distribute_hint(&mut s.turn_fixed)?;
-                }
-            }
-            BasicStage::Train => {
-                let actions = self.list_actions()?;
-                let selection = trainer.select_action(self, &actions, decision)?;
-                // 动作结算走策略流：与训练员抽签分开，改决策流消耗不会位移结算随机
-                self.apply_action(&actions[selection], strategy)?;
-            }
-            BasicStage::AfterTrain => {
-                let after_events = std::mem::take(&mut self.unresolved_events);
-                for event in &after_events {
-                    self.run_event(event, trainer, decision, &mut s.event)?;
-                }
-            }
+            BasicStage::Begin => self.stage_begin(trainer, decision, s)?,
+            BasicStage::Distribute => self.stage_distribute(s)?,
+            BasicStage::Train => self.stage_train(trainer, decision, strategy)?,
+            BasicStage::AfterTrain => self.stage_after_train(trainer, decision, s)?,
             _ => {}
         }
         Ok(())
@@ -472,6 +497,97 @@ impl Game for BasicGame {
         self.base.put_rule_streams(streams);
         self.strategy = Some(strategy);
         res
+    }
+
+    fn run_full_game<T: Trainer<Self>>(&mut self, trainer: &T, decision: &mut StdRng) -> Result<()> {
+        let mut streams = self.base.take_rule_streams()?;
+        let Some(master) = self.base.master() else {
+            self.base.put_rule_streams(streams);
+            return Err(anyhow!(
+                "规则主种子未注入：整局入口与搜索分支会自动注入，自建局面需先调用 set_rule_master"
+            ));
+        };
+        let Some(mut strategy) = self.strategy.take() else {
+            self.base.put_rule_streams(streams);
+            return Err(anyhow!(
+                "策略流缺失：主种子已注入但策略流未派生，应先调用 set_rule_master"
+            ));
+        };
+
+        let res: Result<()> = (|| {
+            let max_turn = self.max_turn();
+            if self.stage != BasicStage::Begin {
+                match self.stage {
+                    BasicStage::Distribute => {
+                        self.stage_distribute(&mut streams)?;
+                        self.stage = BasicStage::Train;
+                        self.stage_train(trainer, decision, &mut strategy)?;
+                        self.stage = BasicStage::AfterTrain;
+                        self.stage_after_train(trainer, decision, &mut streams)?;
+                    }
+                    BasicStage::StoryShop | BasicStage::Train => {
+                        self.stage = BasicStage::Train;
+                        self.stage_train(trainer, decision, &mut strategy)?;
+                        self.stage = BasicStage::AfterTrain;
+                        self.stage_after_train(trainer, decision, &mut streams)?;
+                    }
+                    BasicStage::AfterTrain => {
+                        self.stage_after_train(trainer, decision, &mut streams)?;
+                    }
+                    BasicStage::End | BasicStage::Begin => {}
+                }
+                if self.turn < max_turn {
+                    self.turn += 1;
+                    self.stage = BasicStage::Begin;
+                    let turn = self.turn as u64;
+                    streams.turn_fixed.reset(StreamTag::TurnFixed.derive(master, turn));
+                    streams.event.reset(StreamTag::Event.derive(master, turn));
+                    if let Some(next_strategy) = StrategyRng::for_turn(Some(master), turn) {
+                        strategy = next_strategy;
+                    }
+                    if !self.check_free_race() {
+                        return Ok(());
+                    }
+                } else {
+                    self.stage = BasicStage::End;
+                    return Ok(());
+                }
+            }
+
+            loop {
+                self.stage_begin(trainer, decision, &mut streams)?;
+                self.stage = BasicStage::Distribute;
+                self.stage_distribute(&mut streams)?;
+                self.stage = BasicStage::Train;
+                self.stage_train(trainer, decision, &mut strategy)?;
+                self.stage = BasicStage::AfterTrain;
+                self.stage_after_train(trainer, decision, &mut streams)?;
+
+                if self.turn < max_turn {
+                    self.turn += 1;
+                    self.stage = BasicStage::Begin;
+                    let turn = self.turn as u64;
+                    streams.turn_fixed.reset(StreamTag::TurnFixed.derive(master, turn));
+                    streams.event.reset(StreamTag::Event.derive(master, turn));
+                    if let Some(next_strategy) = StrategyRng::for_turn(Some(master), turn) {
+                        strategy = next_strategy;
+                    }
+                    if !self.check_free_race() {
+                        break;
+                    }
+                } else {
+                    self.stage = BasicStage::End;
+                    break;
+                }
+            }
+            Ok(())
+        })();
+
+        self.base.put_rule_streams(streams);
+        self.strategy = Some(strategy);
+        res?;
+        self.on_simulation_end(trainer, decision)?;
+        Ok(())
     }
 
     /// 使事件生效（无选项）。修改羁绊和特殊事件的部分需要在当前类型里完成
