@@ -37,7 +37,7 @@ impl RaceMask {
 
     /// 是否包含某回合；回合超出窗口时返回 `false`
     pub fn contains_turn(self, turn: i32) -> bool {
-        Self::bit_of(turn).is_ok_and(|bit| self.0 & (1u64 << bit) != 0)
+        Self::try_bit_of(turn).is_some_and(|bit| self.0 & (1u64 << bit) != 0)
     }
 
     /// 已置位的回合数
@@ -60,16 +60,19 @@ impl RaceMask {
         Self(bits)
     }
 
+    /// 回合 → 位序号（0 基）；回合超出窗口返回 `None`
+    fn try_bit_of(turn: i32) -> Option<u32> {
+        (Self::MIN_TURN..=Self::MAX_TURN)
+            .contains(&turn)
+            .then(|| (turn - Self::MIN_TURN) as u32)
+    }
+
     /// 回合 → 位序号（0 基）；回合超出窗口报错
     fn bit_of(turn: i32) -> UmaResult<u32> {
-        if (Self::MIN_TURN..=Self::MAX_TURN).contains(&turn) {
-            Ok((turn - Self::MIN_TURN) as u32)
-        } else {
-            Err(UmaError::Validation {
-                target: format!("raceMask/turn{turn}"),
-                detail: format!("回合超出 {}..={}", Self::MIN_TURN, Self::MAX_TURN),
-            })
-        }
+        Self::try_bit_of(turn).ok_or_else(|| UmaError::Validation {
+            target: format!("raceMask/turn{turn}"),
+            detail: format!("回合超出 {}..={}", Self::MIN_TURN, Self::MAX_TURN),
+        })
     }
 }
 
