@@ -370,8 +370,8 @@ impl BaseStatus {
     /// 事件历史在协议里没有直接字段，只能由 `keyEvents`（真实事件 ID）换算，否则从真机
     /// 恢复出的局面会缺历史，rollout 的后续事件抽取与真机不一致。分族入账：
     ///
-    /// - **友人首次点击**：命中本剧本 `friend_first_event` 且尚未出行 → 纠正为「已点击未出行」
-    ///   （协议无法区分「未点击 / 已点击未出行」）。
+    /// - **友人首次点击**：命中本剧本 `friend_first_event` 且处于「未点击」（[`FriendOutState::UnClicked`]）
+    ///   → 纠正为「已点击未出行」（协议无法区分「未点击 / 已点击未出行」，已出行或离开状态不回退）。
     /// - **支援卡连续事件**：按**归属与序号**归到模拟表的合成模板 `8001`/`8002`/`8003`
     ///   （值为发生了该段的卡数）。注意**不能按末位判段**——角色/友人事件的序号是三位数
     ///   （如 `809001101` 是角色 9001 的第 101 号事件），按末位会被误算成第 1 段卡事件。
@@ -381,7 +381,7 @@ impl BaseStatus {
     pub fn apply_key_events(&self, game: &mut BaseGame, friend_first_event: i32) {
         if friend_first_event != 0
             && game.friend.card_state != FriendCardState::Empty
-            && game.friend.out_state != FriendOutState::AfterUnlock
+            && game.friend.out_state == FriendOutState::UnClicked
             && self.key_events.contains(&friend_first_event)
         {
             game.friend.out_state = FriendOutState::BeforeUnlock;
