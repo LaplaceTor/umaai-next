@@ -20,8 +20,6 @@ use super::terminal::NoTerminalStats;
 pub struct ActionResult {
     /// 非负整数截断后的分数样本（按需惰性排序）
     scores: RefCell<Vec<u32>>,
-    /// `scores` 当前是否已升序排列
-    sorted: Cell<bool>,
     /// 模拟次数
     num: u32,
     /// 分数总和
@@ -52,7 +50,6 @@ impl ActionResult {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             scores: RefCell::new(Vec::with_capacity(capacity)),
-            sorted: Cell::new(true),
             num: 0,
             sum: 0.0,
             sum_sq: 0.0,
@@ -72,7 +69,6 @@ impl ActionResult {
         self.min_score = self.min_score.min(score);
         self.max_score = self.max_score.max(score);
         self.scores.get_mut().push(score.max(0.0) as u32);
-        self.sorted.set(false);
         self.cached_weighted.set(None);
     }
 
@@ -143,14 +139,11 @@ impl ActionResult {
     /// 不含缓存的加权平均分计算
     ///
     /// `rank_ratio` 取「累计到当前同分样本组的样本比例」，组内样本按中点计权。
-    /// 仅在尚未排序时原地执行一次不稳定排序，随后按升序扫描连续同分组，
+    /// 每次计算原地执行一次不稳定排序，随后按升序扫描连续同分组，
     /// 浮点累加顺序逐项一致。
     fn compute_weighted_mean(&self, radical_factor: f64) -> f64 {
-        if !self.sorted.get() {
-            self.scores.borrow_mut().sort_unstable();
-            self.sorted.set(true);
-        }
-        let scores = self.scores.borrow();
+        let mut scores = self.scores.borrow_mut();
+        scores.sort_unstable();
         let n_inv = 1.0 / self.num as f64;
         let mut index = 0usize;
         let mut weighted_sum = 0.0;
@@ -402,6 +395,28 @@ mod tests {
             points += n;
         }
         assert!(points >= 50_000, "样本点不足：{points}");
+    }
+
+    /// 层1：查询后再 add 仍按最新样本重排，与一次性构造逐位一致
+    #[test]
+    fn test_weighted_mean_resorts_after_later_adds() {
+        let mut incremental = ActionResult::new();
+        incremental.add(10.0);
+        assert!(incremental.weighted_mean(1.0) > 0.0, "先触发一次加权计算");
+        incremental.add(30.0);
+        incremental.add(20.0);
+
+        let mut batch = ActionResult::new();
+        for score in [10.0, 30.0, 20.0] {
+            batch.add(score);
+        }
+        for rf in [0.0, 0.5, 1.0, 2.5] {
+            assert_eq!(
+                incremental.weighted_mean(rf).to_bits(),
+                batch.weighted_mean(rf).to_bits(),
+                "rf={rf}"
+            );
+        }
     }
 
     /// 层1：等频双峰按排名加权，桶边界沿用钳位口径
