@@ -204,6 +204,18 @@ impl SupportCard {
         &self.card_value().initial_bonus
     }
 
+    /// 类型 24（游戏 123）：条件满足时触发的词条 `(effect_id, value)`；其他词条走
+    /// [`Self::calc_threshold_effect`]，词条 34 在构造期结算
+    pub fn conditional_effect_line(&self, deck: &[SupportCard]) -> Option<(i32, i32)> {
+        if self.data.unique_effect_type != 24 || !deck.iter().any(|card| card.card_type == 0) {
+            return None;
+        }
+        Some((
+            self.data.unique_effect_param_at(3)?,
+            self.data.unique_effect_param_at(4).unwrap_or(0),
+        ))
+    }
+
     /// 由 `idrank`（卡ID + 突破等级，形如 301614）构造
     pub fn new(idrank: u32) -> Result<Self> {
         let (id, rank) = (idrank / 10, idrank % 10);
@@ -227,7 +239,7 @@ impl SupportCard {
         })
     }
 
-    /// 阈值固有：面板 + 与训练位/闪彩无关的固有（type 0 / 1·2 / 20 / 21）
+    /// 阈值固有：面板 + 与训练位/闪彩无关的固有（type 0 / 1·2 / 20 / 21 / 24）
     ///
     /// 只依赖羁绊与编成卡组，不含 type 13（闪彩型）；灵感次数等消费点直接读本入口，
     /// 不需要也不应该感知闪彩状态。
@@ -262,6 +274,12 @@ impl SupportCard {
                 let kinds = seen.iter().filter(|&&s| s).count() as i32;
                 if kinds >= param[1] {
                     ret.add_effect_line(param[2], param[3]);
+                }
+            }
+            24 => {
+                // 类型 24：触发后续词条，复用已有词条逻辑
+                if let Some((effect_id, value)) = self.conditional_effect_line(deck) {
+                    ret.add_effect_line(effect_id, value);
                 }
             }
             20
@@ -392,6 +410,62 @@ mod tests {
         let eff = card.calc_training_effect(&game_b, 3);
         assert_eq!(eff.xunlian, base.xunlian, "编成仅 2 种卡时不应触发");
         Ok(())
+    }
+
+    /// 固有类型 24（123）：条件触发词条；其他词条走 calc_threshold_effect，词条 34 构造期结算
+    #[test]
+    fn test_unique_effect_24_conditional() {
+        fn fake_card(card_type: i32, unique_effect_type: u32, params: Vec<i32>) -> SupportCard {
+            let card_value: CardValue = serde_json::from_str(
+                r#"{"bonus":[0,0,0,0,0,0],"initialBonus":[0,0,0,0,0,0],"hintBonus":[0,0,0,0,0,0]}"#,
+            )
+            .expect("测试卡面");
+            let data = Box::leak(Box::new(SupportCardData {
+                card_id: 1,
+                chara_id: 1,
+                card_name: String::new(),
+                full_name: String::new(),
+                rarity: 3,
+                card_type,
+                card_value: vec![card_value],
+                skill_count: None,
+                unique_effect_type,
+                unique_effect_summary: None,
+                unique_effect_param: params,
+            }));
+            SupportCard {
+                data,
+                card_id: 1,
+                rank: 0,
+                card_type,
+                friendship: 0,
+                is_link_card: false,
+                is_locked: false,
+                effect: CardTrainingEffect::default(),
+                effect_state: HashMap::new(),
+                total_hints: 0,
+            }
+        }
+        let target = fake_card(4, 24, vec![123, 1, 1, 34, 8, 0]);
+        let speed = fake_card(0, 0, vec![]);
+        let other = fake_card(4, 0, vec![]);
+        assert_eq!(
+            target.conditional_effect_line(&[target.clone(), speed.clone()]),
+            Some((34, 8))
+        );
+        assert_eq!(target.conditional_effect_line(&[target.clone(), other.clone()]), None);
+        assert_eq!(target.conditional_effect_line(std::slice::from_ref(&target)), None);
+        // 已有训练效果词条（8）应经 add_effect_line 并入 calc_threshold_effect
+        let training = fake_card(4, 24, vec![123, 1, 1, 8, 5, 0]);
+        assert_eq!(
+            training
+                .calc_threshold_effect(&[training.clone(), speed.clone()])
+                .xunlian,
+            5
+        );
+        assert_eq!(training.calc_threshold_effect(&[training.clone(), other]).xunlian, 0);
+        // 新词条 34 不在 calc_training_effect 路径里结算
+        assert_eq!(target.calc_threshold_effect(&[target.clone(), speed]).xunlian, 0);
     }
 
     /// 固有类型 5（105）：按编成支援卡类型加初始属性

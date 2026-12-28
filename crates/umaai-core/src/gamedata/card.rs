@@ -89,6 +89,11 @@ pub struct SupportCardData {
 }
 
 impl SupportCardData {
+    /// 固有效果参数表第 `index` 项；越界返回 `None`
+    pub fn unique_effect_param_at(&self, index: usize) -> Option<i32> {
+        self.unique_effect_param.get(index).copied()
+    }
+
     /// 短名：`]` 前保留原样，`]` 后只取前两个字符
     pub fn short_name(&self) -> String {
         let mut parts = self.card_name.split(']');

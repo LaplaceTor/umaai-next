@@ -529,6 +529,13 @@ impl BaseGame {
                 }
             }
         }
+        // 固有类型 24（123）：词条 34（最大体力增加）在构造期结算；其他词条走运行时 calc_threshold_effect
+        for card in &deck {
+            if let Some((34, value)) = card.conditional_effect_line(&deck) {
+                uma.max_vital += value;
+                uma.vital += value;
+            }
+        }
         // 继承
         let newgame_inherit = inherit.inherit_newgame();
         let newgame_limit_inherit = inherit.inherit_limit_newgame();
