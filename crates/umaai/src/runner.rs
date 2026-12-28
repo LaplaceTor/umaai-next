@@ -48,6 +48,10 @@ impl<'a> Runner<'a> {
         trainer: &T,
         src: Option<&dyn DecisionSource>,
     ) -> Result<Summary> {
+        // 每局重置随机流与计数，避免复用同一 Runner 时残留上局状态
+        self.rng = StdRng::seed_from_u64(self.cfg.sim.seed);
+        self.stages = 0;
+        self.decisions = 0;
         // 规则主种子：本局种子。引擎的局面/事件流与剧本自持的策略流都按它派生
         game.set_rule_master(self.cfg.sim.seed);
         self.fe.on_run_start(&RunStart {
