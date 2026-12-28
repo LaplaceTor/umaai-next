@@ -417,7 +417,7 @@ pub trait Game: Clone + TrainingValueSource {
     }
     /// 重新分配所有人头（按人头类型顺序）
     fn distribute_all(&mut self, rng: &mut impl Rng) -> Result<()> {
-        let sequence = vec![
+        const SEQUENCE: [PersonType; 6] = [
             PersonType::Yayoi,
             PersonType::Reporter,
             PersonType::ScenarioCard,
@@ -426,7 +426,7 @@ pub trait Game: Clone + TrainingValueSource {
             PersonType::Npc,
         ];
         self.reset_distribution();
-        for ty in sequence {
+        for ty in SEQUENCE {
             for i in 0..self.persons().len() {
                 if self.persons()[i].person_type() == ty && self.person_is_available(i) {
                     // NPC 必定出现：跳过不在判定（absent_weight 对 Npc 返回 0 双保险）
@@ -446,21 +446,17 @@ pub trait Game: Clone + TrainingValueSource {
     /// **红点等级**（`hint_level`）是另外两套机制，不在这里处理。
     fn distribute_hint(&mut self, rng: &mut impl Rng) -> Result<()> {
         let base_hint_rate = Data::get()?.consts.base_hint_rate / 100.0;
-        // 人头下标 ≠ 卡组下标：预抽 (card_id, hint 概率加成)，循环内按 card_id 反查
-        let hint_probs: Vec<(u32, i32)> = self
-            .deck()
-            .iter()
-            .map(|card| (card.card_id, card.card_value().hint_prob_increase))
-            .collect();
-        for person in self.persons_mut() {
-            if person.person_type() == PersonType::Card {
-                let bonus = person
+        // 人头下标 ≠ 卡组下标：按索引遍历，循环内按 card_id 直查卡组，避免临时 Vec 分配与借用冲突
+        for i in 0..self.persons().len() {
+            if self.persons()[i].person_type() == PersonType::Card {
+                let bonus = self.persons()[i]
                     .card_id()
-                    .and_then(|cid| hint_probs.iter().find(|(id, _)| *id == cid))
-                    .map_or(0, |(_, bonus)| *bonus);
+                    .and_then(|cid| self.deck().iter().find(|card| card.card_id == cid))
+                    .map_or(0, |card| card.card_value().hint_prob_increase);
                 // 防御：发生率必须落在 [0, 1]（剧本改基础率 / 词条越界时不让抽签 panic）
                 let hint_prob = (base_hint_rate * ((100 + bonus) as f64 / 100.0)).clamp(0.0, 1.0);
-                person.set_hint(rng.random_bool(hint_prob));
+                let hint = rng.random_bool(hint_prob);
+                self.persons_mut()[i].set_hint(hint);
             }
         }
         Ok(())
