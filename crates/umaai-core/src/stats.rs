@@ -50,14 +50,25 @@ pub fn median(xs: &[f64]) -> Option<f64> {
 
 /// 升序样本的第 `p` 分位（线性插值，`p ∈ [0, 1]`）；空序列返回 `0`
 ///
+/// `p` 为 `NaN` 时原样返回 `NaN`；`p ≤ 0` 钳位至首元素，`p ≥ 1` 钳位至末元素。
 /// 调用方保证 `sorted` 已升序；未排序输入结果无意义。
 pub fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if p.is_nan() {
+        return f64::NAN;
+    }
     if sorted.is_empty() {
         return 0.0;
     }
-    let pos = p * (sorted.len() - 1) as f64;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
+    let last = sorted.len() - 1;
+    if p <= 0.0 {
+        return sorted[0];
+    }
+    if p >= 1.0 {
+        return sorted[last];
+    }
+    let pos = p * last as f64;
+    let lo = (pos.floor() as usize).min(last);
+    let hi = (pos.ceil() as usize).min(last);
     if lo == hi {
         sorted[lo]
     } else {
