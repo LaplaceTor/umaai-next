@@ -203,6 +203,9 @@ pub struct BaseStatus {
     /// 每次继承事件的属性增量（仅留档）
     #[serde(default)]
     pub inherit_gains: Vec<i32>,
+    /// 每次继承的五维与技能点原始增量 `[速, 耐, 力, 根, 智, PT]`（仅留档；无基线为 `None`）
+    #[serde(default, rename = "inheritStatusPt")]
+    pub inherit_status_pt: Vec<Option<[i32; 6]>>,
     /// 本局累计花掉的技能点（解析时回加到剩余技能点，还原「本局累计获得」）
     #[serde(default)]
     pub skill_pt_spent: i32,
@@ -433,6 +436,22 @@ mod tests {
         assert_eq!(status.positive_thinking_count, 0);
         assert_eq!(status.source, None);
         assert_eq!(status.story, None);
+        Ok(())
+    }
+
+    /// 层1：inheritStatusPt 旧帧缺字段落空，新帧逐元素保留 null
+    #[test]
+    fn test_inherit_status_pt() -> Result<()> {
+        let old = format!(r#"{{"baseGame":{}}}"#, minimal());
+        let status = parse_base_status(&old)?;
+        assert!(status.inherit_status_pt.is_empty(), "旧帧缺字段应落空");
+
+        let raw = format!(
+            r#"{{"baseGame":{}}}"#,
+            minimal().replace("\"turn\":0", "\"turn\":0,\"inheritStatusPt\":[[1,2,3,4,5,6],null]",)
+        );
+        let status = parse_base_status(&raw)?;
+        assert_eq!(status.inherit_status_pt, vec![Some([1, 2, 3, 4, 5, 6]), None]);
         Ok(())
     }
 

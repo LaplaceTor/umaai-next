@@ -2,6 +2,10 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2026-12-29
+- `BaseStatus` / `FinalScoreFrame` 新增留档字段 `inherit_status_pt`（JSON `inheritStatusPt`，`Vec<Option<[i32; 6]>>`，顺序速 / 耐 / 力 / 根 / 智 / PT；无基线元素为 `None`，旧帧缺字段为空数组）；只做协议留档，不进决策链路，补缺字段与逐元素 `null` 解析单测
+- 智力训练失败无效果（用户 2026-12-29 指出）：`umasim::game::base::basic::BasicGame::do_train` 在首掷失败命中后，`train == 4` 直接 `Ok(())`，不再掷大失败、不触发 `training_fail` / `training_fail_low`，不进入失败事件结算；其余四种训练与成功路径不变；新增 `test_wiz_training_failure_is_noop`；`crates/umaai-tests/baselines/` 随智力训练失败路径重录（决策见 matsuri 仓 ADR-0015）
+
 ## 2026-12-15
 - deslop module-cycle 收敛（用户 2026-12-15 拍板 `data→gamedata`、manifest/source、frontend/runner 按推荐做）：①`ActionValue` 的 `Display`/`axis_name`（含测试）从 `gamedata/event.rs` 移到 `data/format.rs`，gamedata 保持纯 DTO（`data→gamedata` 单向）；②`MANIFEST_NAME` 定义移到 `data/source.rs`（与 `DataFile` 同处），`data/manifest.rs` 保留 `pub use` 兼容旧路径；③`Summary` 从 `umaai/runner.rs` 移到 `umaai/summary.rs`，`umaai::Summary` 与 `umaai::runner::Summary` 路径保持；三处公开行为与路径等价，模板源码零改动；实测 deslop 7 → 4（剩 `umasim::game` 契约环 + 2 tangle + 1 shallow-module）
 - `SupportCard::calc_training_effect` 零下游改动归位（ADR-0008）：`impl SupportCard` 的该方法从 `game/support_card.rs` 移到契约侧 `game/traits.rs`，签名/行为/调用点不变，`support_card → traits` 边消除；module-cycle 收缩为 `traits ↔ base`（`ActionEnum::as_base_action` 返回 `BaseAction` + base 实现契约，待后续拍板）；备选（显式参数化 / `CardTrainingContext` blanket）与 `as_base_action` 去留记入 ADR-0008；deslop 维持 4 条

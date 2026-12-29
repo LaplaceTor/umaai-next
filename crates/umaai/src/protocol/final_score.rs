@@ -63,6 +63,9 @@ pub struct FinalScoreFrame {
     /// 继承属性增量（仅复盘分析用）
     #[serde(default, rename = "inheritGains")]
     pub inherit_gains: Vec<i32>,
+    /// 每次继承的五维与技能点原始增量 `[速, 耐, 力, 根, 智, PT]`（仅复盘分析用；无基线为 `None`）
+    #[serde(default, rename = "inheritStatusPt")]
+    pub inherit_status_pt: Vec<Option<[i32; 6]>>,
     /// 动作 schema 版本（缺字段 = 旧帧，无 `actions`）
     #[serde(default)]
     pub action_schema_version: Option<u32>,
@@ -166,6 +169,7 @@ mod tests {
             total_hints: 10,
             skill_pt_spent: 0,
             inherit_gains: vec![],
+            inherit_status_pt: vec![],
             action_schema_version: None,
             actions: None,
         }
@@ -257,5 +261,21 @@ mod tests {
         assert!(new_frame.is_usable());
         assert!(new_frame.matches_epoch(6310));
         assert!(!new_frame.matches_epoch(6309));
+    }
+
+    /// 层1：inheritStatusPt 旧帧缺字段为空，新帧逐元素保留 null
+    #[test]
+    fn test_inherit_status_pt() {
+        let old = r#"{"scenarioId":1,"umaId":1,"turn":77,"fiveStatus":[100,0,0,0,0],
+            "fiveStatusLimit":[200,0,0,0,0],"skillPt":100}"#;
+        let parsed = FinalScoreFrame::parse(old).expect("旧帧应可解析");
+        assert!(parsed.inherit_status_pt.is_empty(), "旧帧缺字段应为空");
+
+        let new = r#"{"scenarioId":1,"umaId":1,"turn":77,"fiveStatus":[100,0,0,0,0],
+            "fiveStatusLimit":[200,0,0,0,0],"skillPt":100,
+            "inheritGains":[14,5],"inheritStatusPt":[[10,2,0,2,0,5],null]}"#;
+        let parsed = FinalScoreFrame::parse(new).expect("新帧应可解析");
+        assert_eq!(parsed.inherit_gains, vec![14, 5]);
+        assert_eq!(parsed.inherit_status_pt, vec![Some([10, 2, 0, 2, 0, 5]), None]);
     }
 }

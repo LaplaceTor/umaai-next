@@ -112,6 +112,10 @@ impl BasicAction {
         let failure_rate = game.calc_training_failure_rate(&buffs, train)? / 100.0;
 
         if rng.random_bool(failure_rate as f64) {
+            // 智力训练（train == 4）失败无任何效果：不触发失败事件、不掷大失败。
+            if train == 4 {
+                return Ok(());
+            }
             // 再判断一次，如果还失败就是大失败
             if rng.random_bool(failure_rate as f64) {
                 game.apply_event(&Data::get()?.system_event("training_fail_low")?.clone(), 0, rng)?;
@@ -790,6 +794,40 @@ mod tests {
             game.uma.five_status
         );
         assert!(score > 0);
+        Ok(())
+    }
+
+    /// 层1：智力训练（train == 4）失败为空操作，不改状态、不触发失败事件、不推入后续事件
+    #[test]
+    fn test_wiz_training_failure_is_noop() -> Result<()> {
+        Data::init(data_root()?)?;
+        let mut base = BasicGame::newgame(
+            101901,
+            &[302424, 302464, 302484, 302564, 302574, 302644],
+            InheritInfo::default(),
+            &RACE_GRADES,
+        )?;
+        base.uma_mut().vital = 0;
+        let rate = base.calc_training_failure_rate(&Default::default(), 4)?;
+        assert!(rate > 0.0, "体力 0 时智力训练应有失败率");
+        let mut seen = false;
+        for seed in 0..256_u64 {
+            let mut game = base.clone();
+            let before_uma = game.uma.clone();
+            let before_persons = game.persons.clone();
+            let before_levels = game.base.train_level_count;
+            let before_events = game.unresolved_events.len();
+            let mut rng = StdRng::seed_from_u64(seed);
+            BasicAction(BaseAction::Train(4)).apply(&mut game, &mut rng)?;
+            if game.uma == before_uma {
+                seen = true;
+                assert_eq!(game.persons, before_persons, "失败不得改羁绊 / 人头");
+                assert_eq!(game.base.train_level_count, before_levels, "失败不得增长训练等级");
+                assert_eq!(game.unresolved_events.len(), before_events, "失败不得推入后续事件");
+                break;
+            }
+        }
+        assert!(seen, "256 个种子内应至少出现一次智力训练失败");
         Ok(())
     }
 
