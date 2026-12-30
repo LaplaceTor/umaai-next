@@ -15,8 +15,6 @@ use umaai_core::stats;
 const Z_P90: f64 = 1.2815515655446004;
 /// 经验贝叶斯单回合方差安全下界（防止无先验且零增量时退化为 0）
 const MIN_V_TURN: f64 = 1e-6;
-/// `TimeOptimal` 模式概率阈值上限
-const TIME_OPTIMAL_MAX_THRESH: f64 = 0.08;
 
 /// 当前决策所属的界面类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,58 +27,55 @@ pub enum DecisionSurface {
     Event,
 }
 
-/// P90 重开阈值模式
+/// 早退阈值模式
+///
+/// 相对模式（`target_score == 0.0`）按净局势排位百分位 $\Phi((L_{\text{pure}} - R_{\text{regret}}) / \sqrt{V_{\text{elapsed}}})$
+/// 从 `guard_turn` 线性衰减至终局；绝对目标分模式（`target_score > 0.0`）按固定达标率熔断。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum P90Mode {
-    /// 保守模式（固定概率阈值 0.01）
-    Conservative,
-    /// 均衡模式（固定概率阈值 0.02，默认）
-    #[default]
+    /// 激进模式：相对排位红线 50% → 50%（绝对目标分下 5%）
+    Aggressive,
+    /// 均衡模式：相对排位红线 50% → 25%（绝对目标分下 2%）
     Balanced,
-    /// 单位时间收益最优模式（随剩余回合动态衰减，上限 0.08）
-    TimeOptimal,
+    /// 稳健模式：相对排位红线 25% → 0%（绝对目标分下 1%，默认）
+    #[default]
+    Conservative,
 }
 
 /// 运气追踪与 P90 重开策略配置
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct P90Config {
-    /// 是否启用 P90 概率滞回重开判定
+    /// 是否启用低排位 / 低达标率滞回重开判定
     pub enabled: bool,
-    /// 概率阈值模式
+    /// 早退档位模式
     pub mode: P90Mode,
-    /// 目标终局分（`0.0` 表示相对 P90 模式，`> 0.0` 表示绝对目标分模式）
+    /// 目标终局分（`0.0` 表示相对排位模式，`> 0.0` 表示绝对目标分模式）
     pub target_score: f64,
-    /// 保护回合数（`turn < guard_turn` 时不触发 P90 概率重开）
+    /// 保护回合数（`turn < guard_turn` 时不触发低排位 / 低概率重开）
     pub guard_turn: i32,
-    /// 连续低概率确认回合数（达到后由 `Warn` 转为 `Quit`）
+    /// 连续低排位 / 低概率确认回合数（达到后由 `Warn` 转为 `Quit`）
     pub confirm_turns: u8,
-    /// 先验标准差收缩系数（用于首回合由 `rollout_stdev` 构造单回合先验方差）
+    /// 先验标准差收缩系数（用于首回合由 `rollout_stdev` 构造单回合先验方差与 `sigma_rem`）
     pub prior_variance_shrink: f64,
     /// 硬重开事件触发时是否直接重开（事件语义由调用方判定）
     pub quit_on_hard_event: bool,
     /// 育成失败率硬阈值（达到即直接重开）
     pub hard_quit_career_failed_rate: f64,
-    /// 重开额外耗时折算回合数（用于 `TimeOptimal` 动态阈值）
-    pub restart_overhead_turns: f64,
-    /// `TimeOptimal` 收益权重系数 $\lambda$
-    pub optimal_yield_lambda: f64,
 }
 
 impl Default for P90Config {
     fn default() -> Self {
         Self {
             enabled: true,
-            mode: P90Mode::Balanced,
+            mode: P90Mode::Conservative,
             target_score: 0.0,
             guard_turn: 12,
             confirm_turns: 2,
             prior_variance_shrink: 0.70,
             quit_on_hard_event: true,
             hard_quit_career_failed_rate: 0.99,
-            restart_overhead_turns: 12.0,
-            optimal_yield_lambda: 0.12,
         }
     }
 }
@@ -104,19 +99,6 @@ impl P90Config {
             bail!(
                 "prior_variance_shrink 必须位于 (0.1, 1]，当前值: {}",
                 self.prior_variance_shrink
-            );
-        }
-        if !self.restart_overhead_turns.is_finite() || self.restart_overhead_turns < 0.0 {
-            bail!(
-                "restart_overhead_turns 必须为非负有限数，当前值: {}",
-                self.restart_overhead_turns
-            );
-        }
-        if !self.optimal_yield_lambda.is_finite() || self.optimal_yield_lambda <= 0.0 || self.optimal_yield_lambda > 1.0
-        {
-            bail!(
-                "optimal_yield_lambda 必须位于 (0, 1]，当前值: {}",
-                self.optimal_yield_lambda
             );
         }
         if !self.hard_quit_career_failed_rate.is_finite() || !(0.0..=1.0).contains(&self.hard_quit_career_failed_rate) {
@@ -179,10 +161,14 @@ pub struct LuckP90Snapshot {
     pub total_regret: f64,
     /// 已实现运气标准化 Z 值（首回合 `elapsed_turns == 0` 时为 `0.0`）
     pub luck_z: f64,
-    /// 当前 P90 / 目标分可达概率
+    /// 含遗憾扣减的当前净局势排位百分位 $\Phi((L_{\text{pure}} - R_{\text{regret}}) / \sqrt{V_{\text{elapsed}}}) \in [0, 1]$（首回合为 `0.5`）
+    pub luck_rank_pct: f64,
+    /// 当前 P90 / 目标分可达概率（供对局回顾审计及绝对目标分模式使用）
     pub p90_prob: f64,
-    /// 当前 P90 / 目标分标准化差距 Z 值
+    /// 当前 P90 / 目标分标准化差距 Z 值（供对局回顾审计使用）
     pub p90_z: f64,
+    /// 本回合生效的早退红线（相对模式为排位红线 `0.0..=0.5`，绝对模式为达标率红线；保护期 / 关闭 / 相对中途介入为 `None`）
+    pub quit_threshold: Option<f64>,
     /// 经解析上界钳制后的剩余不确定度标准差
     pub sigma_rem: f64,
     /// 是否中途介入（首个观测回合 `> 0`）
@@ -403,15 +389,18 @@ impl LuckTracker {
             (MIN_V_TURN * rem_turns).sqrt()
         };
 
-        let (luck_z, z_luck_opt) = if elapsed_turns <= 0.0 {
-            (0.0, None)
+        let (luck_z, z_luck_opt, luck_rank_pct) = if elapsed_turns <= 0.0 {
+            (0.0, None, 0.5)
         } else {
             let v_elapsed_theory = (initial_sd * initial_sd - input.rollout_stdev * input.rollout_stdev).max(0.0);
             let v0_turn = (gamma0 * initial_sd).powi(2) / self.total_turns as f64;
             let v_prior_elapsed = v_elapsed_theory.max(v0_turn * elapsed_turns);
             let v_elapsed = 0.5 * (v_prior_elapsed + self.sum_sq_luck);
-            let z = self.total_luck / v_elapsed.max(1.0).sqrt();
-            (z, Some(z))
+            let denom = v_elapsed.max(1.0).sqrt();
+            let z = self.total_luck / denom;
+            let net_z = (self.total_luck - self.total_regret) / denom;
+            let rank_pct = stats::normal_cdf(net_z).clamp(0.0, 1.0);
+            (z, Some(z), rank_pct)
         };
 
         let is_relative_mode = self.config.target_score <= 0.0;
@@ -419,7 +408,7 @@ impl LuckTracker {
             if self.mid_entry {
                 (0.0, 1.0)
             } else {
-                // 相对 P90 的 MMSE 条件正态投影：
+                // 相对 P90 的 MMSE 条件正态投影（保留供对局回顾审计）：
                 // 1) L_pure 为手写基线尺度，向 MCTS 终局分尺度投影的回归斜率 beta = rho * gamma0 = gamma0^2；
                 // 2) 因 MCTS 补救使 L_pure 与 G_skill 显著负相关，已过回合存在未观测技术方差
                 //    (1 - gamma0^2) * sigma_final^2 * (elapsed / T)，与剩余 rollout 方差正交叠加。
@@ -446,8 +435,20 @@ impl LuckTracker {
             (z, normal_survival(z))
         };
 
+        let quit_threshold =
+            if self.config.enabled && input.turn >= self.config.guard_turn && !(self.mid_entry && is_relative_mode) {
+                Some(if is_relative_mode {
+                    self.rank_threshold(input.turn)
+                } else {
+                    self.target_prob_threshold()
+                })
+            } else {
+                None
+            };
+
         if input.surface == DecisionSurface::Train {
-            self.quit_status = self.evaluate_train_quit(input, p90_prob, is_relative_mode);
+            let metric = if is_relative_mode { luck_rank_pct } else { p90_prob };
+            self.quit_status = self.evaluate_train_quit(input, metric, quit_threshold);
         }
 
         let snapshot = LuckP90Snapshot {
@@ -457,8 +458,10 @@ impl LuckTracker {
             total_skill: self.total_skill,
             total_regret: self.total_regret,
             luck_z,
+            luck_rank_pct,
             p90_prob,
             p90_z,
+            quit_threshold,
             sigma_rem,
             mid_entry: self.mid_entry,
             quit_status: self.quit_status,
@@ -469,7 +472,7 @@ impl LuckTracker {
         snapshot
     }
 
-    fn evaluate_train_quit(&mut self, input: DecisionInput, p90_prob: f64, is_relative_mode: bool) -> QuitStatus {
+    fn evaluate_train_quit(&mut self, input: DecisionInput, metric: f64, quit_threshold: Option<f64>) -> QuitStatus {
         if input.career_failed_rate >= self.config.hard_quit_career_failed_rate {
             return QuitStatus::Quit {
                 reason: QuitReason::HardCareerFailed,
@@ -481,13 +484,12 @@ impl LuckTracker {
             };
         }
 
-        if !self.config.enabled || input.turn < self.config.guard_turn || (self.mid_entry && is_relative_mode) {
+        let Some(thresh) = quit_threshold else {
             self.low_streak = 0;
             return QuitStatus::Ok;
-        }
+        };
 
-        let thresh = self.p90_threshold(input.turn);
-        if p90_prob < thresh {
+        if metric < thresh {
             self.low_streak = self.low_streak.saturating_add(1);
             if self.low_streak >= self.config.confirm_turns {
                 QuitStatus::Quit {
@@ -502,14 +504,25 @@ impl LuckTracker {
         }
     }
 
-    fn p90_threshold(&self, turn: i32) -> f64 {
+    /// 相对模式线性动态排位红线：从 `guard_turn` 线性衰减至 `total_turns + 1`
+    fn rank_threshold(&self, turn: i32) -> f64 {
+        let span = ((self.total_turns + 1) - self.config.guard_turn).max(1) as f64;
+        let rem = ((self.total_turns + 1) - turn).max(1) as f64;
+        let frac = (rem / span).clamp(0.0, 1.0);
+        let (start, end) = match self.config.mode {
+            P90Mode::Aggressive => (0.50, 0.50),
+            P90Mode::Balanced => (0.50, 0.25),
+            P90Mode::Conservative => (0.25, 0.00),
+        };
+        end + (start - end) * frac
+    }
+
+    /// 绝对目标分模式下的达标概率熔断红线
+    fn target_prob_threshold(&self) -> f64 {
         match self.config.mode {
-            P90Mode::Conservative => 0.01,
+            P90Mode::Aggressive => 0.05,
             P90Mode::Balanced => 0.02,
-            P90Mode::TimeOptimal => (self.config.optimal_yield_lambda
-                * ((self.total_turns + 1) as f64 - turn as f64).max(1.0)
-                / ((self.total_turns + 1) as f64 + self.config.restart_overhead_turns))
-                .min(TIME_OPTIMAL_MAX_THRESH),
+            P90Mode::Conservative => 0.01,
         }
     }
 }
@@ -1056,15 +1069,7 @@ mod tests {
                 ..P90Config::default()
             },
             P90Config {
-                restart_overhead_turns: f64::INFINITY,
-                ..P90Config::default()
-            },
-            P90Config {
-                optimal_yield_lambda: 0.0,
-                ..P90Config::default()
-            },
-            P90Config {
-                optimal_yield_lambda: 1.2,
+                hard_quit_career_failed_rate: 1.5,
                 ..P90Config::default()
             },
         ];
@@ -1073,6 +1078,86 @@ mod tests {
             assert!(cfg.validate(77).is_err(), "应拒绝非法配置: {cfg:?}");
             assert!(LuckTracker::new(cfg, 77).is_err());
         }
+    }
+
+    #[test]
+    fn dynamic_rank_thresholds_and_regret_penalty() {
+        let cases = [
+            (P90Mode::Aggressive, 0.50, 0.50, 0.50),
+            (P90Mode::Balanced, 0.50, 0.375, 0.25 + 0.25 / 66.0),
+            (P90Mode::Conservative, 0.25, 0.125, 0.25 / 66.0),
+        ];
+        for (mode, at_12, at_45, at_77) in cases {
+            let tracker = LuckTracker::new(
+                P90Config {
+                    mode,
+                    guard_turn: 12,
+                    ..P90Config::default()
+                },
+                77,
+            )
+            .expect("valid");
+            assert!((tracker.rank_threshold(12) - at_12).abs() < 1e-9);
+            assert!((tracker.rank_threshold(45) - at_45).abs() < 1e-9);
+            assert!((tracker.rank_threshold(77) - at_77).abs() < 1e-9);
+        }
+
+        // 激进档（50% → 50%）：手气持平（0），但玩家偏离 AI 产生遗憾 -> 净排位 < 50% 触发 Warn
+        let mut tracker = LuckTracker::new(
+            P90Config {
+                mode: P90Mode::Aggressive,
+                guard_turn: 12,
+                confirm_turns: 2,
+                ..P90Config::default()
+            },
+            77,
+        )
+        .expect("valid");
+        let s0 = tracker
+            .observe_decision(train_input(0, 80_000.0, 80_500.0, 1_500.0))
+            .expect("t0");
+        assert!((s0.luck_rank_pct - 0.5).abs() < 1e-9);
+        assert_eq!(s0.quit_threshold, None);
+
+        tracker
+            .record_actual(ActualChoiceInput {
+                hand_official_score: 80_000.0,
+                best_official_score: 80_500.0,
+                actual_official_score: 79_500.0,
+                unbiased_actual_official_score: None,
+            })
+            .expect("actual");
+        let s12 = tracker
+            .observe_decision(train_input(12, 79_500.0, 79_600.0, 1_300.0))
+            .expect("t12");
+        assert!(s12.luck_z.abs() < 1e-9, "纯运气应为 0");
+        assert!(s12.luck_rank_pct < 0.50, "扣除遗憾后净排位应低于 50%");
+        assert_eq!(s12.quit_threshold, Some(0.50));
+        assert_eq!(s12.quit_status, QuitStatus::Warn { streak: 1 });
+    }
+
+    #[test]
+    fn absolute_target_score_uses_target_prob_thresholds() {
+        let mut tracker = LuckTracker::new(
+            P90Config {
+                mode: P90Mode::Conservative,
+                target_score: 90_000.0,
+                guard_turn: 12,
+                confirm_turns: 2,
+                ..P90Config::default()
+            },
+            77,
+        )
+        .expect("valid");
+        tracker
+            .step_selfplay(train_input(0, 80_000.0, 80_000.0, 1_000.0), 80_000.0)
+            .expect("t0");
+        let s20 = tracker
+            .step_selfplay(train_input(20, 80_000.0, 80_000.0, 800.0), 80_000.0)
+            .expect("t20");
+        assert_eq!(s20.quit_threshold, Some(0.01));
+        assert!(s20.p90_prob < 0.01);
+        assert_eq!(s20.quit_status, QuitStatus::Warn { streak: 1 });
     }
 
     #[test]
