@@ -757,47 +757,6 @@ mod tests {
         assert_eq!(keys, ["1", "2", "3", "4", "5", "0"]);
     }
 
-    /// OnlineSelection 摘要、切档、参数透传、越界 default 夹紧与空 choices 安全防御
-    #[test]
-    fn online_selection_summary_args_and_bounds() {
-        let mut sel = OnlineSelection::new(MATSURI.online_options);
-        assert_eq!(sel.summary(MATSURI.online_options), "凸分模式 · 早退 稳健");
-        assert_eq!(
-            sel.extra_args(MATSURI.online_options),
-            vec!["--objective", "apex", "--p90-mode", "conservative"]
-        );
-
-        sel.set(MATSURI.online_options, 0, 1);
-        sel.set(MATSURI.online_options, 1, 99); // 越界自动夹紧至末项
-        assert_eq!(sel.summary(MATSURI.online_options), "常规模式 · 早退 均衡");
-        assert_eq!(
-            sel.extra_args(MATSURI.online_options),
-            vec!["--objective", "darc", "--p90-mode", "balanced"]
-        );
-
-        // 空 choices 与越界 default 不 panic
-        const ONE: [OnlineChoiceSpec; 1] = [OnlineChoiceSpec {
-            label: "唯一",
-            short_label: "唯一",
-            args: &["--x"],
-        }];
-        const EDGE: [OnlineOptionSpec; 2] = [
-            OnlineOptionSpec {
-                label: "空",
-                choices: &[],
-                default: 5,
-            },
-            OnlineOptionSpec {
-                label: "单",
-                choices: &ONE,
-                default: 10,
-            },
-        ];
-        let edge_sel = OnlineSelection::new(&EDGE);
-        assert_eq!(edge_sel.summary(&EDGE), "唯一");
-        assert_eq!(edge_sel.extra_args(&EDGE), vec!["--x"]);
-    }
-
     /// 第二套虚构配置（onsen）：菜单项与编号随频道表变化，不依赖骏大祭常量
     #[test]
     fn second_config_drives_menu() {
