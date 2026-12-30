@@ -13,7 +13,7 @@
 //! 同伴程序是 Terminal.Gui 常驻 TUI（stdin / stdout 被重定向即报错退出），
 //! 必须用 `CREATE_NEW_CONSOLE` 独立窗口启动，否则菜单与在线模式互相占屏。
 
-use crate::config::LauncherConfig;
+use crate::config::{LauncherConfig, OnlineChoiceSpec, OnlineOptionSpec};
 use crate::ui::{Paint, Paths, Result, console, platform_exe};
 use crate::{program, startup, update};
 
@@ -53,11 +53,67 @@ fn numbered<T: Copy>(entries: Vec<(String, T)>) -> Vec<Choice<T>> {
         .collect()
 }
 
+/// 进程内在线运行选项状态（不写盘，重启恢复默认）
+struct OnlineSelection {
+    indices: Vec<usize>,
+}
+
+impl OnlineSelection {
+    fn new(options: &[OnlineOptionSpec]) -> Self {
+        let indices = options
+            .iter()
+            .map(|opt| {
+                if opt.choices.is_empty() {
+                    0
+                } else {
+                    opt.default.min(opt.choices.len() - 1)
+                }
+            })
+            .collect();
+        Self { indices }
+    }
+
+    fn current<'a>(&self, options: &'a [OnlineOptionSpec], index: usize) -> Option<&'a OnlineChoiceSpec> {
+        let opt = options.get(index)?;
+        let choice_idx = *self.indices.get(index)?;
+        opt.choices.get(choice_idx)
+    }
+
+    fn set(&mut self, options: &[OnlineOptionSpec], opt_index: usize, choice_index: usize) {
+        if let Some(opt) = options.get(opt_index)
+            && !opt.choices.is_empty()
+            && let Some(slot) = self.indices.get_mut(opt_index)
+        {
+            *slot = choice_index.min(opt.choices.len() - 1);
+        }
+    }
+
+    fn summary(&self, options: &[OnlineOptionSpec]) -> String {
+        options
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, _)| self.current(options, idx).map(|c| c.short_label))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    fn extra_args(&self, options: &[OnlineOptionSpec]) -> Vec<&'static str> {
+        options
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, _)| self.current(options, idx))
+            .flat_map(|choice| choice.args.iter().copied())
+            .collect()
+    }
+}
+
 /// 主菜单选项
 #[derive(Clone, Copy)]
 enum Item {
     /// 在线模式：长驻监听真机帧
     Online,
+    /// 在线运行设置子菜单（仅 `online_options` 非空时出现）
+    Settings,
     /// 另开窗口拉起同伴程序
     Blackboard,
     /// 同伴程序通道只读体检
@@ -68,19 +124,45 @@ enum Item {
     Quit,
 }
 
-/// 主菜单条目（更新项后缀按自检结论拼）
-fn main_menu(up: &startup::Status) -> Vec<Choice<Item>> {
+/// 主菜单条目（更新项后缀按自检结论拼；`online_options` 非空时插入运行设置）
+fn main_menu(config: &LauncherConfig, up: &startup::Status, selection: &OnlineSelection) -> Vec<Choice<Item>> {
     let updates = match up.pending_count() {
         0 => "更新与插件（联网）".to_string(),
         count => format!("更新与插件（联网） · {count} 项可更新"),
     };
-    numbered(vec![
-        ("在线模式（默认，回车）".to_string(), Item::Online),
-        ("启动小黑板".to_string(), Item::Blackboard),
-        ("检查小黑板连接".to_string(), Item::Check),
-        (updates, Item::Updates),
-        ("退出".to_string(), Item::Quit),
-    ])
+    let mut entries = Vec::with_capacity(6);
+    entries.push(("在线模式（默认，回车）".to_string(), Item::Online));
+    if !config.online_options.is_empty() {
+        let summary = selection.summary(config.online_options);
+        entries.push((format!("运行设置（{summary}）"), Item::Settings));
+    }
+    entries.push(("启动小黑板".to_string(), Item::Blackboard));
+    entries.push(("检查小黑板连接".to_string(), Item::Check));
+    entries.push((updates, Item::Updates));
+    entries.push(("退出".to_string(), Item::Quit));
+    numbered(entries)
+}
+
+/// 运行设置子菜单选项
+#[derive(Clone, Copy)]
+enum SettingItem {
+    /// 第 `index` 组运行选项
+    Option(usize),
+    /// 返回主菜单
+    Back,
+}
+
+/// 运行设置子菜单条目
+fn settings_entries(options: &[OnlineOptionSpec], selection: &OnlineSelection) -> Vec<Choice<SettingItem>> {
+    let mut entries: Vec<(String, SettingItem)> = Vec::with_capacity(options.len() + 1);
+    for (index, opt) in options.iter().enumerate() {
+        let cur = selection
+            .current(options, index)
+            .map_or("—", |choice| choice.short_label);
+        entries.push((format!("{}：{cur}", opt.label), SettingItem::Option(index)));
+    }
+    entries.push(("返回主菜单".to_string(), SettingItem::Back));
+    numbered(entries)
 }
 
 /// 更新子菜单选项：每个数据频道一项，另加只读检查、程序更新与返回
@@ -184,9 +266,10 @@ fn core_version(paths: &Paths) -> String {
     }
 }
 
-/// 主菜单循环：头部只读信息 + 在线 / 小黑板 / 体检 / 更新子菜单 / 退出
+/// 主菜单循环：头部只读信息 + 在线 / 运行设置 / 小黑板 / 体检 / 更新子菜单 / 退出
 fn menu_loop(config: &LauncherConfig, paths: &Paths, paint: &Paint, up: &mut startup::Status) -> ExitCode {
     let core_ver = core_version(paths);
+    let mut selection = OnlineSelection::new(config.online_options);
     let mut first = true;
     loop {
         // 每次操作回到菜单前清屏，避免上一轮输出堆叠
@@ -194,18 +277,19 @@ fn menu_loop(config: &LauncherConfig, paths: &Paths, paint: &Paint, up: &mut sta
             paint.clear();
         }
         first = false;
-        print_header(config, paths, paint, &core_ver, up);
-        let choices = main_menu(up);
+        print_header(config, paths, paint, &core_ver, up, &selection);
+        let choices = main_menu(config, up, &selection);
         let Some(item) = choose("请选择", &choices) else {
             return ExitCode::SUCCESS;
         };
         match item {
             Item::Online => {
-                if let Err(err) = run_online(config, paths) {
+                if let Err(err) = run_online(config, paths, &selection) {
                     eprintln!("在线模式：{err}");
                 }
                 pause("按回车返回菜单…");
             }
+            Item::Settings => settings_menu(config, paint, &mut selection),
             Item::Blackboard => {
                 if let Err(err) = run_blackboard(config, paths) {
                     eprintln!("小黑板：{err}");
@@ -220,6 +304,49 @@ fn menu_loop(config: &LauncherConfig, paths: &Paths, paint: &Paint, up: &mut sta
             }
             Item::Updates => update_menu(config, paths, paint, up),
             Item::Quit => return ExitCode::SUCCESS,
+        }
+    }
+}
+
+/// 运行设置子菜单：仅在进程内切换选项，不写盘
+fn settings_menu(config: &LauncherConfig, paint: &Paint, selection: &mut OnlineSelection) {
+    let options = config.online_options;
+    let mut first = true;
+    loop {
+        if !first {
+            paint.clear();
+        }
+        first = false;
+        println!();
+        println!("{}", paint.bold("运行设置（仅本次启动器有效）"));
+        println!("{}", paint.dim(&"─".repeat(SEPARATOR_COLS)));
+        info_row("当前配置", &selection.summary(options));
+        println!();
+        let entries = settings_entries(options, selection);
+        let Some(item) = choose("运行设置", &entries) else {
+            return;
+        };
+        match item {
+            SettingItem::Back => return,
+            SettingItem::Option(opt_idx) => {
+                let Some(opt) = options.get(opt_idx) else {
+                    continue;
+                };
+                if opt.choices.is_empty() {
+                    continue;
+                }
+                let mut sub: Vec<(String, Option<usize>)> = opt
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, choice)| (choice.label.to_string(), Some(idx)))
+                    .collect();
+                sub.push(("返回".to_string(), None));
+                let sub_choices = numbered(sub);
+                if let Some(Some(picked)) = choose(opt.label, &sub_choices) {
+                    selection.set(options, opt_idx, picked);
+                }
+            }
         }
     }
 }
@@ -273,8 +400,15 @@ fn print_update_header(config: &LauncherConfig, paint: &Paint, up: &startup::Sta
     println!();
 }
 
-/// 头部信息：标题 + 分隔线 + 五行只读状态（标签列按显示宽度对齐）
-fn print_header(config: &LauncherConfig, paths: &Paths, paint: &Paint, core_ver: &str, up: &startup::Status) {
+/// 头部信息：标题 + 分隔线 + 只读状态（标签列按显示宽度对齐）
+fn print_header(
+    config: &LauncherConfig,
+    paths: &Paths,
+    paint: &Paint,
+    core_ver: &str,
+    up: &startup::Status,
+    selection: &OnlineSelection,
+) {
     let ura_ok = paths.ura_exe.is_file();
     let plugin_ok = paths
         .game_root
@@ -320,6 +454,9 @@ fn print_header(config: &LauncherConfig, paths: &Paths, paint: &Paint, core_ver:
         },
     );
     info_row("更新", &up.summary(paint, config));
+    if !config.online_options.is_empty() {
+        info_row("运行配置", &selection.summary(config.online_options));
+    }
     println!();
 }
 
@@ -397,8 +534,8 @@ fn choose_plain<T: Copy>(choices: &[Choice<T>]) -> Option<T> {
     }
 }
 
-/// 在线模式：装配 `<核心程序> <在线子命令> --root <game_root>`，cwd 必须是安装根
-fn run_online(config: &LauncherConfig, paths: &Paths) -> Result<()> {
+/// 在线模式：装配 `<核心程序> <在线子命令> --root <game_root> [运行选项参数…]`，cwd 必须是安装根
+fn run_online(config: &LauncherConfig, paths: &Paths, selection: &OnlineSelection) -> Result<()> {
     let root = paths.game_root.as_deref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -415,9 +552,15 @@ fn run_online(config: &LauncherConfig, paths: &Paths) -> Result<()> {
         )
         .into());
     }
+    let extra_args = selection.extra_args(config.online_options);
+    let extra_suffix = if extra_args.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", extra_args.join(" "))
+    };
     println!();
     println!(
-        "启动：{} {} --root {}",
+        "启动：{} {} --root {}{extra_suffix}",
         paths.core_exe.display(),
         config.app.online_subcommand,
         root.display()
@@ -428,6 +571,7 @@ fn run_online(config: &LauncherConfig, paths: &Paths) -> Result<()> {
         .arg(config.app.online_subcommand)
         .arg("--root")
         .arg(root)
+        .args(&extra_args)
         .status()?;
     match status.code() {
         Some(code) => println!("核心程序退出码：{code}"),
@@ -556,18 +700,31 @@ mod tests {
     use super::*;
     use crate::testconfig::{MATSURI, ONSEN};
 
-    /// 主菜单第 4 项按待更新数追加后缀，其余项不受影响
+    /// 主菜单：ONSEN 无运行选项保持 5 项，MATSURI 有运行选项为 6 项且第 2 项带摘要
     #[test]
     fn main_menu_labels() {
+        let onsen_sel = OnlineSelection::new(ONSEN.online_options);
         let none = startup::Status::for_test(false, &[false; 3]);
-        let labels: Vec<String> = main_menu(&none).into_iter().map(|choice| choice.label).collect();
-        assert_eq!(labels[3], "更新与插件（联网）");
+        let labels: Vec<String> = main_menu(&ONSEN, &none, &onsen_sel)
+            .into_iter()
+            .map(|choice| choice.label)
+            .collect();
+        assert_eq!(labels.len(), 5);
         assert_eq!(labels[0], "在线模式（默认，回车）");
+        assert_eq!(labels[3], "更新与插件（联网）");
         assert_eq!(labels[4], "退出");
 
+        let matsuri_sel = OnlineSelection::new(MATSURI.online_options);
         let some = startup::Status::for_test(true, &[false, false, true]);
-        let labels: Vec<String> = main_menu(&some).into_iter().map(|choice| choice.label).collect();
-        assert_eq!(labels[3], "更新与插件（联网） · 2 项可更新");
+        let labels: Vec<String> = main_menu(&MATSURI, &some, &matsuri_sel)
+            .into_iter()
+            .map(|choice| choice.label)
+            .collect();
+        assert_eq!(labels.len(), 6);
+        assert_eq!(labels[0], "在线模式（默认，回车）");
+        assert_eq!(labels[1], "运行设置（凸分模式 · 早退 稳健）");
+        assert_eq!(labels[4], "更新与插件（联网） · 2 项可更新");
+        assert_eq!(labels[5], "退出");
     }
 
     /// 更新子菜单只在对应频道待更新时追加后缀，标签来自频道表
@@ -583,16 +740,62 @@ mod tests {
         assert_eq!(choices[5].label, "返回主菜单");
     }
 
-    /// 编号：主菜单 1–4 / 0，更新子菜单 1–5 / 0（非 TTY 脚本依赖它）
+    /// 编号：ONSEN 主菜单 1–4/0，MATSURI 主菜单 1–5/0，更新子菜单 1–5/0（非 TTY 脚本依赖它）
     #[test]
     fn menu_keys() {
         let up = startup::Status::for_test(false, &[false; 3]);
-        let main = main_menu(&up);
-        let keys: Vec<&str> = main.iter().map(|choice| choice.key.as_str()).collect();
-        assert_eq!(keys, ["1", "2", "3", "4", "0"]);
+        let onsen_main = main_menu(&ONSEN, &up, &OnlineSelection::new(ONSEN.online_options));
+        let onsen_keys: Vec<&str> = onsen_main.iter().map(|choice| choice.key.as_str()).collect();
+        assert_eq!(onsen_keys, ["1", "2", "3", "4", "0"]);
+
+        let matsuri_main = main_menu(&MATSURI, &up, &OnlineSelection::new(MATSURI.online_options));
+        let matsuri_keys: Vec<&str> = matsuri_main.iter().map(|choice| choice.key.as_str()).collect();
+        assert_eq!(matsuri_keys, ["1", "2", "3", "4", "5", "0"]);
+
         let update = update_entries(&MATSURI, &up);
         let keys: Vec<&str> = update.iter().map(|choice| choice.key.as_str()).collect();
         assert_eq!(keys, ["1", "2", "3", "4", "5", "0"]);
+    }
+
+    /// OnlineSelection 摘要、切档、参数透传、越界 default 夹紧与空 choices 安全防御
+    #[test]
+    fn online_selection_summary_args_and_bounds() {
+        let mut sel = OnlineSelection::new(MATSURI.online_options);
+        assert_eq!(sel.summary(MATSURI.online_options), "凸分模式 · 早退 稳健");
+        assert_eq!(
+            sel.extra_args(MATSURI.online_options),
+            vec!["--objective", "apex", "--p90-mode", "conservative"]
+        );
+
+        sel.set(MATSURI.online_options, 0, 1);
+        sel.set(MATSURI.online_options, 1, 99); // 越界自动夹紧至末项
+        assert_eq!(sel.summary(MATSURI.online_options), "常规模式 · 早退 均衡");
+        assert_eq!(
+            sel.extra_args(MATSURI.online_options),
+            vec!["--objective", "darc", "--p90-mode", "balanced"]
+        );
+
+        // 空 choices 与越界 default 不 panic
+        const ONE: [OnlineChoiceSpec; 1] = [OnlineChoiceSpec {
+            label: "唯一",
+            short_label: "唯一",
+            args: &["--x"],
+        }];
+        const EDGE: [OnlineOptionSpec; 2] = [
+            OnlineOptionSpec {
+                label: "空",
+                choices: &[],
+                default: 5,
+            },
+            OnlineOptionSpec {
+                label: "单",
+                choices: &ONE,
+                default: 10,
+            },
+        ];
+        let edge_sel = OnlineSelection::new(&EDGE);
+        assert_eq!(edge_sel.summary(&EDGE), "唯一");
+        assert_eq!(edge_sel.extra_args(&EDGE), vec!["--x"]);
     }
 
     /// 第二套虚构配置（onsen）：菜单项与编号随频道表变化，不依赖骏大祭常量

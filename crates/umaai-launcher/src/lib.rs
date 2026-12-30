@@ -20,7 +20,7 @@ mod update;
 
 pub use config::{
     AppConfig, BrandConfig, ChannelDest, ChannelGuard, ChannelSpec, ChecksConfig, FramesConfig, LauncherConfig,
-    LayoutConfig, ProgramConfig, SourceConfig,
+    LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, ProgramConfig, SourceConfig,
 };
 
 use std::process::ExitCode;
@@ -38,8 +38,47 @@ pub fn run(config: &LauncherConfig) -> ExitCode {
 pub(crate) mod testconfig {
     use crate::config::{
         AppConfig, BrandConfig, ChannelDest, ChannelGuard, ChannelSpec, ChecksConfig, FramesConfig, LauncherConfig,
-        LayoutConfig, ProgramConfig, SourceConfig,
+        LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, ProgramConfig, SourceConfig,
     };
+
+    const MATSURI_OBJECTIVES: [OnlineChoiceSpec; 2] = [
+        OnlineChoiceSpec {
+            label: "凸分模式（默认，追上限）",
+            short_label: "凸分模式",
+            args: &["--objective", "apex"],
+        },
+        OnlineChoiceSpec {
+            label: "常规模式（偏稳健）",
+            short_label: "常规模式",
+            args: &["--objective", "darc"],
+        },
+    ];
+
+    const MATSURI_QUIT_MODES: [OnlineChoiceSpec; 2] = [
+        OnlineChoiceSpec {
+            label: "稳健（25%→0%，默认）",
+            short_label: "早退 稳健",
+            args: &["--p90-mode", "conservative"],
+        },
+        OnlineChoiceSpec {
+            label: "均衡（50%→25%）",
+            short_label: "早退 均衡",
+            args: &["--p90-mode", "balanced"],
+        },
+    ];
+
+    const MATSURI_ONLINE_OPTIONS: [OnlineOptionSpec; 2] = [
+        OnlineOptionSpec {
+            label: "决策模式",
+            choices: &MATSURI_OBJECTIVES,
+            default: 0,
+        },
+        OnlineOptionSpec {
+            label: "早退档位",
+            choices: &MATSURI_QUIT_MODES,
+            default: 0,
+        },
+    ];
 
     const MATSURI_CHANNELS: [ChannelSpec; 3] = [
         ChannelSpec {
@@ -132,6 +171,7 @@ pub(crate) mod testconfig {
             work_root: ".umaai-update",
             temp_dir: "program",
         },
+        online_options: &MATSURI_ONLINE_OPTIONS,
     };
 
     const ONSEN_CHANNELS: [ChannelSpec; 2] = [
@@ -203,5 +243,6 @@ pub(crate) mod testconfig {
             work_root: ".onsen-update",
             temp_dir: "program",
         },
+        online_options: &[],
     };
 }

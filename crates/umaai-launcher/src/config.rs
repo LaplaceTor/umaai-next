@@ -144,6 +144,28 @@ pub struct ProgramConfig {
     pub temp_dir: &'static str,
 }
 
+/// 在线模式的单个可选档位
+#[derive(Debug, Clone, Copy)]
+pub struct OnlineChoiceSpec {
+    /// 设置子菜单中展示的完整文案
+    pub label: &'static str,
+    /// 头部信息与主菜单摘要用的简短文案
+    pub short_label: &'static str,
+    /// 选中该档位时追加给核心 CLI 在线子命令的参数列表（顺序透传）
+    pub args: &'static [&'static str],
+}
+
+/// 在线模式的一组可切换运行选项
+#[derive(Debug, Clone, Copy)]
+pub struct OnlineOptionSpec {
+    /// 选项名称（如「决策模式」「早退档位」）
+    pub label: &'static str,
+    /// 可选档位表（至少 1 项）
+    pub choices: &'static [OnlineChoiceSpec],
+    /// 默认档位下标（越界时自动夹紧至末项）
+    pub default: usize,
+}
+
 /// 启动器完整配置
 #[derive(Debug, Clone, Copy)]
 pub struct LauncherConfig {
@@ -165,4 +187,6 @@ pub struct LauncherConfig {
     pub schema_manifest: &'static str,
     /// 程序更新频道
     pub program: ProgramConfig,
+    /// 在线模式可切换运行选项表（空切片 = 隐藏运行设置入口与头部配置行）
+    pub online_options: &'static [OnlineOptionSpec],
 }
