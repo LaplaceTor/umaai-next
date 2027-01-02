@@ -82,6 +82,7 @@ const CONFIG: LauncherConfig = LauncherConfig {
         work_root: ".scenario-update",
         temp_dir: "program",
     },
+    online_options: &[],
 };
 
 fn main() -> ExitCode {
