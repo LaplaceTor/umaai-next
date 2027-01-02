@@ -1432,6 +1432,7 @@ dependencies = [
  "inquire",
  "serde",
  "serde_json",
+ "toml",
  "umaai-update",
  "zip",
 ]

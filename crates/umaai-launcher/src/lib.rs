@@ -20,7 +20,8 @@ mod update;
 
 pub use config::{
     AppConfig, BrandConfig, ChannelDest, ChannelGuard, ChannelSpec, ChecksConfig, FramesConfig, LauncherConfig,
-    LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, ProgramConfig, SourceConfig,
+    LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, OnlineSettingKind, ProgramConfig, SettingEntry, SettingValue,
+    SourceConfig,
 };
 
 use std::process::ExitCode;
@@ -38,45 +39,196 @@ pub fn run(config: &LauncherConfig) -> ExitCode {
 pub(crate) mod testconfig {
     use crate::config::{
         AppConfig, BrandConfig, ChannelDest, ChannelGuard, ChannelSpec, ChecksConfig, FramesConfig, LauncherConfig,
-        LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, ProgramConfig, SourceConfig,
+        LayoutConfig, OnlineChoiceSpec, OnlineOptionSpec, OnlineSettingKind, ProgramConfig, SettingEntry, SettingValue,
+        SourceConfig,
     };
 
-    const MATSURI_OBJECTIVES: [OnlineChoiceSpec; 2] = [
+    const MATSURI_STRATEGIES: [OnlineChoiceSpec; 2] = [
         OnlineChoiceSpec {
-            label: "凸分模式（默认，追上限）",
-            short_label: "凸分模式",
-            args: &["--objective", "apex"],
+            label: "APEX 凸分（默认，追上限）",
+            short_label: "APEX",
+            writes: &[
+                SettingEntry {
+                    key: "search.scheme",
+                    value: SettingValue::Str("race"),
+                },
+                SettingEntry {
+                    key: "search.apex.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "search.darc.enabled",
+                    value: SettingValue::Bool(false),
+                },
+                SettingEntry {
+                    key: "search.sau.enabled",
+                    value: SettingValue::Bool(false),
+                },
+            ],
+            probe: &[
+                SettingEntry {
+                    key: "search.apex.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "search.darc.enabled",
+                    value: SettingValue::Bool(false),
+                },
+            ],
         },
         OnlineChoiceSpec {
-            label: "常规模式（偏稳健）",
-            short_label: "常规模式",
-            args: &["--objective", "darc"],
+            label: "D-ARC 常规（求稳）",
+            short_label: "D-ARC",
+            writes: &[
+                SettingEntry {
+                    key: "search.scheme",
+                    value: SettingValue::Str("race"),
+                },
+                SettingEntry {
+                    key: "search.apex.enabled",
+                    value: SettingValue::Bool(false),
+                },
+                SettingEntry {
+                    key: "search.darc.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "search.sau.enabled",
+                    value: SettingValue::Bool(false),
+                },
+            ],
+            probe: &[
+                SettingEntry {
+                    key: "search.apex.enabled",
+                    value: SettingValue::Bool(false),
+                },
+                SettingEntry {
+                    key: "search.darc.enabled",
+                    value: SettingValue::Bool(true),
+                },
+            ],
         },
     ];
 
-    const MATSURI_QUIT_MODES: [OnlineChoiceSpec; 2] = [
+    const MATSURI_QUIT_MODES: [OnlineChoiceSpec; 4] = [
         OnlineChoiceSpec {
-            label: "稳健（25%→0%，默认）",
-            short_label: "早退 稳健",
-            args: &["--p90-mode", "conservative"],
+            label: "稳健：红线 25%→0%，前期落到后 25% 才预警，后期红线更低（几乎不劝退）",
+            short_label: "稳健",
+            writes: &[
+                SettingEntry {
+                    key: "p90.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "p90.mode",
+                    value: SettingValue::Str("conservative"),
+                },
+            ],
+            probe: &[
+                SettingEntry {
+                    key: "p90.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "p90.mode",
+                    value: SettingValue::Str("conservative"),
+                },
+            ],
         },
         OnlineChoiceSpec {
-            label: "均衡（50%→25%）",
-            short_label: "早退 均衡",
-            args: &["--p90-mode", "balanced"],
+            label: "均衡（默认）：红线 50%→25%，前期低于均值就预警，后期落到后 25% 才预警",
+            short_label: "均衡",
+            writes: &[
+                SettingEntry {
+                    key: "p90.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "p90.mode",
+                    value: SettingValue::Str("balanced"),
+                },
+            ],
+            probe: &[
+                SettingEntry {
+                    key: "p90.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "p90.mode",
+                    value: SettingValue::Str("balanced"),
+                },
+            ],
+        },
+        OnlineChoiceSpec {
+            label: "激进：红线全程 50%，任何时候低于均值就预警，劝退最多",
+            short_label: "激进",
+            writes: &[
+                SettingEntry {
+                    key: "p90.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "p90.mode",
+                    value: SettingValue::Str("aggressive"),
+                },
+            ],
+            probe: &[
+                SettingEntry {
+                    key: "p90.enabled",
+                    value: SettingValue::Bool(true),
+                },
+                SettingEntry {
+                    key: "p90.mode",
+                    value: SettingValue::Str("aggressive"),
+                },
+            ],
+        },
+        OnlineChoiceSpec {
+            label: "关闭：不做排位重开预警，仍保留硬重开（自选赛必败、错失关键大成功等）",
+            short_label: "关闭",
+            writes: &[SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(false),
+            }],
+            probe: &[SettingEntry {
+                key: "p90.enabled",
+                value: SettingValue::Bool(false),
+            }],
         },
     ];
 
-    const MATSURI_ONLINE_OPTIONS: [OnlineOptionSpec; 2] = [
+    const MATSURI_ONLINE_OPTIONS: [OnlineOptionSpec; 4] = [
         OnlineOptionSpec {
-            label: "决策模式",
-            choices: &MATSURI_OBJECTIVES,
-            default: 0,
+            label: "搜索策略",
+            short: "策略",
+            kind: OnlineSettingKind::Choice(&MATSURI_STRATEGIES),
         },
         OnlineOptionSpec {
-            label: "早退档位",
-            choices: &MATSURI_QUIT_MODES,
-            default: 0,
+            label: "重开预警档位",
+            short: "预警",
+            kind: OnlineSettingKind::Choice(&MATSURI_QUIT_MODES),
+        },
+        OnlineOptionSpec {
+            label: "搜索预算",
+            short: "预算",
+            kind: OnlineSettingKind::Integer {
+                key: "search.search_n",
+                min: 1,
+                max: 10_000_000,
+                default: 8192,
+                zero_label: "",
+            },
+        },
+        OnlineOptionSpec {
+            label: "线程数",
+            short: "线程",
+            kind: OnlineSettingKind::Integer {
+                key: "search.threads",
+                min: 0,
+                max: 256,
+                default: 0,
+                zero_label: "自动",
+            },
         },
     ];
 
@@ -172,6 +324,7 @@ pub(crate) mod testconfig {
             temp_dir: "program",
         },
         online_options: &MATSURI_ONLINE_OPTIONS,
+        settings_file: "matsuri_config.toml",
     };
 
     const ONSEN_CHANNELS: [ChannelSpec; 2] = [
@@ -244,5 +397,6 @@ pub(crate) mod testconfig {
             temp_dir: "program",
         },
         online_options: &[],
+        settings_file: "",
     };
 }

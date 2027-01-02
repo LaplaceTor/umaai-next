@@ -2,6 +2,9 @@
 
 本文件简要记录每次任务的修改内容（时间倒序，最新在前）。每条一行，不含代码细节。
 
+## 2027-01-02
+- `umaai-launcher` 运行设置改为写配置文件：`LauncherConfig` 新增 `settings_file`（空串 = 不启用，模板 `scenario-launcher` 填 `""`）；`OnlineOptionSpec` 改为 `label` / `short` / `OnlineSettingKind::Choice(OnlineChoiceSpec{writes,probe})` 或 `Integer{key,min,max,default,zero_label}`，新增 `SettingEntry` / `SettingValue` 导出；`app.rs` 的 `OnlineSelection` 换成 `SettingsState`（读默认层 `<data_dir>/<settings_file>` + 安装根覆盖层并递归合并，写盘只改目标键、保留其他键、不保留注释，复用 `toml` 依赖）；子菜单显示默认层 + 覆盖层的生效值，整数项用 inquire 文本输入（非 TTY 读行兜底），`run_online` 不再拼额外参数；单测补设置持久化与覆盖层缺失两例（33 条全绿，模板 workspace check 通过）
+
 ## 2026-12-29
 - `BaseStatus` / `FinalScoreFrame` 新增留档字段 `inherit_status_pt`（JSON `inheritStatusPt`，`Vec<Option<[i32; 6]>>`，顺序速 / 耐 / 力 / 根 / 智 / PT；无基线元素为 `None`，旧帧缺字段为空数组）；只做协议留档，不进决策链路，补缺字段与逐元素 `null` 解析单测
 - 智力训练失败无效果（用户 2026-12-29 指出）：`umasim::game::base::basic::BasicGame::do_train` 在首掷失败命中后，`train == 4` 直接 `Ok(())`，不再掷大失败、不触发 `training_fail` / `training_fail_low`，不进入失败事件结算；其余四种训练与成功路径不变；新增 `test_wiz_training_failure_is_noop`；`crates/umaai-tests/baselines/` 随智力训练失败路径重录（决策见 matsuri 仓 ADR-0015）

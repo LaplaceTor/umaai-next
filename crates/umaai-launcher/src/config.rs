@@ -144,26 +144,89 @@ pub struct ProgramConfig {
     pub temp_dir: &'static str,
 }
 
-/// 在线模式的单个可选档位
+/// 运行设置写入 TOML 覆盖层的一个标量值
+#[derive(Debug, Clone, Copy)]
+pub enum SettingValue {
+    /// 字符串（如 `"race"` / `"conservative"`）
+    Str(&'static str),
+    /// 整数（如 8192 / 0）
+    Int(i64),
+    /// 布尔（如 true / false）
+    Bool(bool),
+}
+
+impl SettingValue {
+    /// 转成写入覆盖层的 TOML 值
+    pub(crate) fn to_toml(self) -> toml::Value {
+        match self {
+            Self::Str(value) => toml::Value::String(value.to_string()),
+            Self::Int(value) => toml::Value::Integer(value),
+            Self::Bool(value) => toml::Value::Boolean(value),
+        }
+    }
+
+    /// 判定从生效配置读到的 TOML 值是否等于本值（数值按同类型比较）
+    pub(crate) fn matches(self, value: &toml::Value) -> bool {
+        match (self, value) {
+            (Self::Str(expected), toml::Value::String(actual)) => actual == expected,
+            (Self::Int(expected), toml::Value::Integer(actual)) => actual == &expected,
+            (Self::Bool(expected), toml::Value::Boolean(actual)) => actual == &expected,
+            _ => false,
+        }
+    }
+}
+
+/// 运行设置写入覆盖层的一项：点分隔 TOML 键路径 → 标量值
+#[derive(Debug, Clone, Copy)]
+pub struct SettingEntry {
+    /// 点分隔键路径（如 `search.apex.enabled`）
+    pub key: &'static str,
+    /// 写入的值
+    pub value: SettingValue,
+}
+
+/// 枚举型设置的一个可选档位
 #[derive(Debug, Clone, Copy)]
 pub struct OnlineChoiceSpec {
     /// 设置子菜单中展示的完整文案
     pub label: &'static str,
-    /// 头部信息与主菜单摘要用的简短文案
+    /// 主菜单与头部摘要用的简短文案
     pub short_label: &'static str,
-    /// 选中该档位时追加给核心 CLI 在线子命令的参数列表（顺序透传）
-    pub args: &'static [&'static str],
+    /// 选中该档位时写入覆盖层的键值列表（可联动多个键，如策略切换同时写 scheme / apex / darc / sau）
+    pub writes: &'static [SettingEntry],
+    /// 判定当前生效值是本档位的键值列表（合并后的生效配置全部匹配才命中）
+    pub probe: &'static [SettingEntry],
 }
 
-/// 在线模式的一组可切换运行选项
+/// 运行设置项的取值类型
+#[derive(Debug, Clone, Copy)]
+pub enum OnlineSettingKind {
+    /// 枚举型：从固定档位中选一项，写入该档位的 `writes`
+    Choice(&'static [OnlineChoiceSpec]),
+    /// 整数型：写入单个 TOML 键；`zero_label` 为值 0 时的短文案（如「自动」；空串 = 直接显示 0）
+    Integer {
+        /// 点分隔键路径（如 `search.search_n`）
+        key: &'static str,
+        /// 取值下界（含）
+        min: i64,
+        /// 取值上界（含）
+        max: i64,
+        /// 配置文件缺失该键时的显示默认值
+        default: i64,
+        /// 值为 0 时的短文案（非空时摘要显示「自动」、完整文本显示「0（自动）」）
+        zero_label: &'static str,
+    },
+}
+
+/// 运行设置子菜单的一项（搜索策略、重开预警档位、搜索预算、线程数等）
 #[derive(Debug, Clone, Copy)]
 pub struct OnlineOptionSpec {
-    /// 选项名称（如「决策模式」「早退档位」）
+    /// 子菜单显示名（如「搜索策略」）
     pub label: &'static str,
-    /// 可选档位表（至少 1 项）
-    pub choices: &'static [OnlineChoiceSpec],
-    /// 默认档位下标（越界时自动夹紧至末项）
-    pub default: usize,
+    /// 摘要前缀（如「策略」）
+    pub short: &'static str,
+    /// 取值类型与写入方式
+    pub kind: OnlineSettingKind,
 }
 
 /// 启动器完整配置
@@ -187,6 +250,11 @@ pub struct LauncherConfig {
     pub schema_manifest: &'static str,
     /// 程序更新频道
     pub program: ProgramConfig,
-    /// 在线模式可切换运行选项表（空切片 = 隐藏运行设置入口与头部配置行）
+    /// 运行设置项表（空切片 = 隐藏运行设置入口与头部配置行）
     pub online_options: &'static [OnlineOptionSpec],
+    /// 运行设置写入的 TOML 覆盖层文件名（相对安装根；空串 = 不提供运行设置）
+    ///
+    /// 核心按「默认层 `<data_dir>/<settings_file>` + 工作目录覆盖层 `<settings_file>`」读取；
+    /// 启动器只写安装根下的覆盖层，不改随程序更新下发的默认层。
+    pub settings_file: &'static str,
 }

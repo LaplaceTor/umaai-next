@@ -13,7 +13,9 @@
 //! 同伴程序是 Terminal.Gui 常驻 TUI（stdin / stdout 被重定向即报错退出），
 //! 必须用 `CREATE_NEW_CONSOLE` 独立窗口启动，否则菜单与在线模式互相占屏。
 
-use crate::config::{LauncherConfig, OnlineChoiceSpec, OnlineOptionSpec};
+use crate::config::{
+    LauncherConfig, OnlineChoiceSpec, OnlineOptionSpec, OnlineSettingKind, SettingEntry, SettingValue,
+};
 use crate::ui::{Paint, Paths, Result, console, platform_exe};
 use crate::{program, startup, update};
 
@@ -53,58 +55,168 @@ fn numbered<T: Copy>(entries: Vec<(String, T)>) -> Vec<Choice<T>> {
         .collect()
 }
 
-/// 进程内在线运行选项状态（不写盘，重启恢复默认）
-struct OnlineSelection {
-    indices: Vec<usize>,
+/// 运行设置的生效视图：安装根覆盖层 + 默认层深合并后的当前值
+struct SettingsState {
+    /// 默认层文件路径（`<install_dir>/<data_dir>/<settings_file>`，只读）
+    base_path: PathBuf,
+    /// 安装根覆盖层文件路径（`<install_dir>/<settings_file>`，启动器写入）
+    path: PathBuf,
+    /// 磁盘上的覆盖层表（写入基线）
+    overlay: toml::Table,
+    /// 默认层 + 覆盖层深合并后的生效表（菜单显示用）
+    effective: toml::Table,
 }
 
-impl OnlineSelection {
-    fn new(options: &[OnlineOptionSpec]) -> Self {
-        let indices = options
-            .iter()
-            .map(|opt| {
-                if opt.choices.is_empty() {
-                    0
+impl SettingsState {
+    /// 装配运行设置：`online_options` 与 `settings_file` 任一为空时返回 `None`（隐藏入口）
+    fn load(install_dir: &Path, config: &LauncherConfig) -> Option<Self> {
+        if config.online_options.is_empty() || config.settings_file.is_empty() {
+            return None;
+        }
+        let base_path = install_dir.join(config.layout.data_dir).join(config.settings_file);
+        let path = install_dir.join(config.settings_file);
+        let mut state = Self {
+            base_path,
+            path,
+            overlay: toml::Table::new(),
+            effective: toml::Table::new(),
+        };
+        state.refresh();
+        Some(state)
+    }
+
+    /// 从磁盘重读默认层与覆盖层，刷新生效视图（读取失败按空表处理，不阻塞启动器）
+    fn refresh(&mut self) {
+        let base = read_toml_table(&self.base_path).unwrap_or_default();
+        let overlay = read_toml_table(&self.path).unwrap_or_default();
+        self.overlay = overlay.clone();
+        let mut effective = base;
+        merge_toml_table(&mut effective, overlay);
+        self.effective = effective;
+    }
+
+    /// 把一组键值写进覆盖层（保留覆盖层里已有的其他键，不保留注释），写盘后刷新生效视图
+    fn save_writes(&mut self, writes: &[SettingEntry]) -> std::io::Result<()> {
+        let mut overlay = self.overlay.clone();
+        for entry in writes {
+            set_toml_path(&mut overlay, entry.key, entry.value.to_toml());
+        }
+        let text = toml::to_string(&overlay).map_err(std::io::Error::other)?;
+        fs::write(&self.path, text)?;
+        self.refresh();
+        Ok(())
+    }
+
+    /// 设置项当前值：返回（摘要短文本，子菜单完整文本）
+    fn current(&self, spec: &OnlineOptionSpec) -> (String, String) {
+        match &spec.kind {
+            OnlineSettingKind::Choice(choices) => match current_choice(choices, &self.effective) {
+                Some(choice) => (choice.short_label.to_string(), choice.label.to_string()),
+                None => ("自定义".to_string(), "自定义（配置文件不匹配任何预设档位）".to_string()),
+            },
+            OnlineSettingKind::Integer { key, default, zero_label, .. } => {
+                let value = self.int_value(key, *default);
+                if value == 0 && !zero_label.is_empty() {
+                    (zero_label.to_string(), format!("0（{zero_label}）"))
                 } else {
-                    opt.default.min(opt.choices.len() - 1)
+                    (value.to_string(), value.to_string())
                 }
-            })
-            .collect();
-        Self { indices }
-    }
-
-    fn current<'a>(&self, options: &'a [OnlineOptionSpec], index: usize) -> Option<&'a OnlineChoiceSpec> {
-        let opt = options.get(index)?;
-        let choice_idx = *self.indices.get(index)?;
-        opt.choices.get(choice_idx)
-    }
-
-    fn set(&mut self, options: &[OnlineOptionSpec], opt_index: usize, choice_index: usize) {
-        if let Some(opt) = options.get(opt_index)
-            && !opt.choices.is_empty()
-            && let Some(slot) = self.indices.get_mut(opt_index)
-        {
-            *slot = choice_index.min(opt.choices.len() - 1);
+            }
         }
     }
 
+    /// 读整数设置值（缺失或类型不符时返回 `default`）
+    fn int_value(&self, key: &str, default: i64) -> i64 {
+        lookup_toml(&self.effective, key)
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(default)
+    }
+
+    /// 主菜单与头部用的运行设置摘要
     fn summary(&self, options: &[OnlineOptionSpec]) -> String {
         options
             .iter()
-            .enumerate()
-            .filter_map(|(idx, _)| self.current(options, idx).map(|c| c.short_label))
+            .map(|spec| {
+                let (short, _) = self.current(spec);
+                format!("{} {short}", spec.short)
+            })
             .collect::<Vec<_>>()
             .join(" · ")
     }
 
-    fn extra_args(&self, options: &[OnlineOptionSpec]) -> Vec<&'static str> {
-        options
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, _)| self.current(options, idx))
-            .flat_map(|choice| choice.args.iter().copied())
-            .collect()
+    /// 测试用：直接以给定的生效 TOML 文本构造（不读盘）
+    #[cfg(test)]
+    fn from_effective_text(text: &str) -> Option<Self> {
+        Some(Self {
+            base_path: PathBuf::new(),
+            path: PathBuf::new(),
+            overlay: toml::Table::new(),
+            effective: text.parse().ok()?,
+        })
     }
+}
+
+/// 读取 TOML 表文件；不存在或解析失败返回 `None`
+fn read_toml_table(path: &Path) -> Option<toml::Table> {
+    let text = fs::read_to_string(path).ok()?;
+    text.parse::<toml::Table>().ok()
+}
+
+/// 递归合并 TOML 表：覆盖层只覆盖写出的键，未写键沿用默认层
+fn merge_toml_table(base: &mut toml::Table, overlay: toml::Table) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_child)), toml::Value::Table(overlay_child)) => {
+                merge_toml_table(base_child, overlay_child);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+/// 按点分隔键路径取 TOML 值
+fn lookup_toml<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    let mut parts = key.split('.');
+    let mut current = table.get(parts.next()?)?;
+    for part in parts {
+        current = current.as_table()?.get(part)?;
+    }
+    Some(current)
+}
+
+/// 按点分隔键路径写 TOML 值（缺失的中间表自动创建；中间为非表值时覆盖成表）
+fn set_toml_path(table: &mut toml::Table, key: &str, value: toml::Value) {
+    let mut parts: Vec<&str> = key.split('.').collect();
+    let Some(last) = parts.pop() else {
+        return;
+    };
+    let mut current = table;
+    for part in parts {
+        let entry = current
+            .entry(part.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if !entry.is_table() {
+            *entry = toml::Value::Table(toml::Table::new());
+        }
+        if let Some(child) = entry.as_table_mut() {
+            current = child;
+        } else {
+            return;
+        }
+    }
+    current.insert(last.to_string(), value);
+}
+
+/// 当前生效的枚举档位：全部 `probe` 键值匹配才命中；无命中返回 `None`（自定义）
+fn current_choice<'a>(choices: &'a [OnlineChoiceSpec], effective: &toml::Table) -> Option<&'a OnlineChoiceSpec> {
+    choices.iter().find(|choice| {
+        choice
+            .probe
+            .iter()
+            .all(|entry| lookup_toml(effective, entry.key).is_some_and(|value| entry.value.matches(value)))
+    })
 }
 
 /// 主菜单选项
@@ -124,16 +236,16 @@ enum Item {
     Quit,
 }
 
-/// 主菜单条目（更新项后缀按自检结论拼；`online_options` 非空时插入运行设置）
-fn main_menu(config: &LauncherConfig, up: &startup::Status, selection: &OnlineSelection) -> Vec<Choice<Item>> {
+/// 主菜单条目（更新项后缀按自检结论拼；有运行设置时插入运行设置项）
+fn main_menu(config: &LauncherConfig, up: &startup::Status, settings: Option<&SettingsState>) -> Vec<Choice<Item>> {
     let updates = match up.pending_count() {
         0 => "更新与插件（联网）".to_string(),
         count => format!("更新与插件（联网） · {count} 项可更新"),
     };
     let mut entries = Vec::with_capacity(6);
     entries.push(("在线模式（默认，回车）".to_string(), Item::Online));
-    if !config.online_options.is_empty() {
-        let summary = selection.summary(config.online_options);
+    if let Some(state) = settings {
+        let summary = state.summary(config.online_options);
         entries.push((format!("运行设置（{summary}）"), Item::Settings));
     }
     entries.push(("启动小黑板".to_string(), Item::Blackboard));
@@ -152,14 +264,13 @@ enum SettingItem {
     Back,
 }
 
-/// 运行设置子菜单条目
-fn settings_entries(options: &[OnlineOptionSpec], selection: &OnlineSelection) -> Vec<Choice<SettingItem>> {
+/// 运行设置子菜单条目（当前值取默认层 + 覆盖层的生效值）
+fn settings_entries(config: &LauncherConfig, state: &SettingsState) -> Vec<Choice<SettingItem>> {
+    let options = config.online_options;
     let mut entries: Vec<(String, SettingItem)> = Vec::with_capacity(options.len() + 1);
     for (index, opt) in options.iter().enumerate() {
-        let cur = selection
-            .current(options, index)
-            .map_or("—", |choice| choice.short_label);
-        entries.push((format!("{}：{cur}", opt.label), SettingItem::Option(index)));
+        let (_, full) = state.current(opt);
+        entries.push((format!("{}：{full}", opt.label), SettingItem::Option(index)));
     }
     entries.push(("返回主菜单".to_string(), SettingItem::Back));
     numbered(entries)
@@ -269,7 +380,7 @@ fn core_version(paths: &Paths) -> String {
 /// 主菜单循环：头部只读信息 + 在线 / 运行设置 / 小黑板 / 体检 / 更新子菜单 / 退出
 fn menu_loop(config: &LauncherConfig, paths: &Paths, paint: &Paint, up: &mut startup::Status) -> ExitCode {
     let core_ver = core_version(paths);
-    let mut selection = OnlineSelection::new(config.online_options);
+    let mut settings = SettingsState::load(&paths.install_dir, config);
     let mut first = true;
     loop {
         // 每次操作回到菜单前清屏，避免上一轮输出堆叠
@@ -277,19 +388,26 @@ fn menu_loop(config: &LauncherConfig, paths: &Paths, paint: &Paint, up: &mut sta
             paint.clear();
         }
         first = false;
-        print_header(config, paths, paint, &core_ver, up, &selection);
-        let choices = main_menu(config, up, &selection);
+        if let Some(state) = settings.as_mut() {
+            state.refresh();
+        }
+        print_header(config, paths, paint, &core_ver, up, settings.as_ref());
+        let choices = main_menu(config, up, settings.as_ref());
         let Some(item) = choose("请选择", &choices) else {
             return ExitCode::SUCCESS;
         };
         match item {
             Item::Online => {
-                if let Err(err) = run_online(config, paths, &selection) {
+                if let Err(err) = run_online(config, paths) {
                     eprintln!("在线模式：{err}");
                 }
                 pause("按回车返回菜单…");
             }
-            Item::Settings => settings_menu(config, paint, &mut selection),
+            Item::Settings => {
+                if let Some(state) = settings.as_mut() {
+                    settings_menu(config, paint, state);
+                }
+            }
             Item::Blackboard => {
                 if let Err(err) = run_blackboard(config, paths) {
                     eprintln!("小黑板：{err}");
@@ -308,8 +426,8 @@ fn menu_loop(config: &LauncherConfig, paths: &Paths, paint: &Paint, up: &mut sta
     }
 }
 
-/// 运行设置子菜单：仅在进程内切换选项，不写盘
-fn settings_menu(config: &LauncherConfig, paint: &Paint, selection: &mut OnlineSelection) {
+/// 运行设置子菜单：直接改写安装根的 TOML 覆盖层，持久保存（下次启动仍生效）
+fn settings_menu(config: &LauncherConfig, paint: &Paint, state: &mut SettingsState) {
     let options = config.online_options;
     let mut first = true;
     loop {
@@ -317,12 +435,19 @@ fn settings_menu(config: &LauncherConfig, paint: &Paint, selection: &mut OnlineS
             paint.clear();
         }
         first = false;
+        state.refresh();
         println!();
-        println!("{}", paint.bold("运行设置（仅本次启动器有效）"));
+        println!(
+            "{}",
+            paint.bold(&format!(
+                "运行设置（写入安装目录的 {}，下次启动仍生效）",
+                config.settings_file
+            ))
+        );
         println!("{}", paint.dim(&"─".repeat(SEPARATOR_COLS)));
-        info_row("当前配置", &selection.summary(options));
+        info_row("当前配置", &state.summary(options));
         println!();
-        let entries = settings_entries(options, selection);
+        let entries = settings_entries(config, state);
         let Some(item) = choose("运行设置", &entries) else {
             return;
         };
@@ -332,21 +457,73 @@ fn settings_menu(config: &LauncherConfig, paint: &Paint, selection: &mut OnlineS
                 let Some(opt) = options.get(opt_idx) else {
                     continue;
                 };
-                if opt.choices.is_empty() {
-                    continue;
-                }
-                let mut sub: Vec<(String, Option<usize>)> = opt
-                    .choices
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, choice)| (choice.label.to_string(), Some(idx)))
-                    .collect();
-                sub.push(("返回".to_string(), None));
-                let sub_choices = numbered(sub);
-                if let Some(Some(picked)) = choose(opt.label, &sub_choices) {
-                    selection.set(options, opt_idx, picked);
+                match &opt.kind {
+                    OnlineSettingKind::Choice(choices) => {
+                        if choices.is_empty() {
+                            continue;
+                        }
+                        let mut sub: Vec<(String, Option<usize>)> = choices
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, choice)| (choice.label.to_string(), Some(idx)))
+                            .collect();
+                        sub.push(("返回".to_string(), None));
+                        let sub_choices = numbered(sub);
+                        if let Some(Some(picked)) = choose(opt.label, &sub_choices)
+                            && let Some(choice) = choices.get(picked)
+                            && let Err(err) = state.save_writes(choice.writes)
+                        {
+                            eprintln!("保存运行设置失败：{err}");
+                        }
+                    }
+                    OnlineSettingKind::Integer { key, min, max, default, .. } => {
+                        let current = state.int_value(key, *default);
+                        if let Some(value) = prompt_integer(opt.label, current, *min, *max)
+                            && let Err(err) = state.save_writes(&[SettingEntry {
+                                key,
+                                value: SettingValue::Int(value),
+                            }])
+                        {
+                            eprintln!("保存运行设置失败：{err}");
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+/// 整数设置输入：TTY 用文本框（默认当前值），非 TTY 读一行；返回 `None` = 取消 / 不修改
+fn prompt_integer(label: &str, current: i64, min: i64, max: i64) -> Option<i64> {
+    if !io::stdin().is_terminal() {
+        loop {
+            print!("{label}（{min}..={max}，当前 {current}，回车保持不变）：");
+            let _ = io::stdout().flush();
+            let mut line = String::new();
+            match io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => {}
+            }
+            let answer = line.trim();
+            if answer.is_empty() {
+                return Some(current);
+            }
+            match answer.parse::<i64>() {
+                Ok(value) if (min..=max).contains(&value) => return Some(value),
+                _ => println!("请输入 {min}..={max} 之间的整数。"),
+            }
+        }
+    }
+    let default = current.to_string();
+    let answer = inquire::Text::new(&format!("{label}（{min}..={max}）"))
+        .with_default(&default)
+        .prompt()
+        .ok()?;
+    match answer.trim().parse::<i64>() {
+        Ok(value) if (min..=max).contains(&value) => Some(value),
+        _ => {
+            println!("输入无效：需要 {min}..={max} 之间的整数。");
+            None
         }
     }
 }
@@ -407,7 +584,7 @@ fn print_header(
     paint: &Paint,
     core_ver: &str,
     up: &startup::Status,
-    selection: &OnlineSelection,
+    settings: Option<&SettingsState>,
 ) {
     let ura_ok = paths.ura_exe.is_file();
     let plugin_ok = paths
@@ -454,8 +631,8 @@ fn print_header(
         },
     );
     info_row("更新", &up.summary(paint, config));
-    if !config.online_options.is_empty() {
-        info_row("运行配置", &selection.summary(config.online_options));
+    if let Some(state) = settings {
+        info_row("运行配置", &state.summary(config.online_options));
     }
     println!();
 }
@@ -534,8 +711,10 @@ fn choose_plain<T: Copy>(choices: &[Choice<T>]) -> Option<T> {
     }
 }
 
-/// 在线模式：装配 `<核心程序> <在线子命令> --root <game_root> [运行选项参数…]`，cwd 必须是安装根
-fn run_online(config: &LauncherConfig, paths: &Paths, selection: &OnlineSelection) -> Result<()> {
+/// 在线模式：装配 `<核心程序> <在线子命令> --root <game_root>`，cwd 必须是安装根
+///
+/// 运行设置由核心从 cwd 的覆盖层 `<settings_file>` 读取；启动器不再透传命令行参数。
+fn run_online(config: &LauncherConfig, paths: &Paths) -> Result<()> {
     let root = paths.game_root.as_deref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -552,26 +731,26 @@ fn run_online(config: &LauncherConfig, paths: &Paths, selection: &OnlineSelectio
         )
         .into());
     }
-    let extra_args = selection.extra_args(config.online_options);
-    let extra_suffix = if extra_args.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", extra_args.join(" "))
-    };
     println!();
     println!(
-        "启动：{} {} --root {}{extra_suffix}",
+        "启动：{} {} --root {}",
         paths.core_exe.display(),
         config.app.online_subcommand,
         root.display()
     );
-    println!("（长驻监听真机帧；Ctrl+C 结束。搜索预算仍由 [search].search_n 决定）");
+    if config.settings_file.is_empty() {
+        println!("（长驻监听真机帧；Ctrl+C 结束）");
+    } else {
+        println!(
+            "（长驻监听真机帧；Ctrl+C 结束。运行设置读自安装目录的 {}）",
+            config.settings_file
+        );
+    }
     let status = Command::new(&paths.core_exe)
         .current_dir(&paths.install_dir)
         .arg(config.app.online_subcommand)
         .arg("--root")
         .arg(root)
-        .args(&extra_args)
         .status()?;
     match status.code() {
         Some(code) => println!("核心程序退出码：{code}"),
@@ -700,12 +879,51 @@ mod tests {
     use super::*;
     use crate::testconfig::{MATSURI, ONSEN};
 
+    /// 测试用默认层（只含运行设置段；启动器只按 TOML 表读写，不反序列化成剧本结构）
+    const MATSURI_BASE: &str = "[search]\n\
+        scheme = \"race\"\n\
+        search_n = 8192\n\
+        threads = 0\n\
+        [search.apex]\n\
+        enabled = true\n\
+        [search.darc]\n\
+        enabled = false\n\
+        [search.sau]\n\
+        enabled = false\n\
+        [p90]\n\
+        enabled = true\n\
+        mode = \"balanced\"\n";
+
+    /// 测试用生效视图：直接给出合并后的 TOML 文本（不读盘）
+    fn state_from(effective_text: &str) -> SettingsState {
+        SettingsState::from_effective_text(effective_text).expect("测试生效表应为合法 TOML")
+    }
+
+    /// 测试临时根：放测试二进制旁边（target 内可写），沙箱下系统临时目录不可写
+    fn temp_base() -> PathBuf {
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .map_or_else(std::env::temp_dir, |path| path.join("tmp-tests"))
+    }
+
+    /// 测试落盘目录：建临时安装目录并写入默认层（可选覆盖层文本）
+    fn temp_install(tag: &str, overlay: Option<&str>) -> PathBuf {
+        let dir = temp_base().join(format!("umaai_launcher_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).expect("建临时安装目录");
+        std::fs::write(dir.join("data").join("matsuri_config.toml"), MATSURI_BASE).expect("写默认层");
+        if let Some(text) = overlay {
+            std::fs::write(dir.join("matsuri_config.toml"), text).expect("写覆盖层");
+        }
+        dir
+    }
+
     /// 主菜单：ONSEN 无运行选项保持 5 项，MATSURI 有运行选项为 6 项且第 2 项带摘要
     #[test]
     fn main_menu_labels() {
-        let onsen_sel = OnlineSelection::new(ONSEN.online_options);
         let none = startup::Status::for_test(false, &[false; 3]);
-        let labels: Vec<String> = main_menu(&ONSEN, &none, &onsen_sel)
+        let labels: Vec<String> = main_menu(&ONSEN, &none, None)
             .into_iter()
             .map(|choice| choice.label)
             .collect();
@@ -714,17 +932,134 @@ mod tests {
         assert_eq!(labels[3], "更新与插件（联网）");
         assert_eq!(labels[4], "退出");
 
-        let matsuri_sel = OnlineSelection::new(MATSURI.online_options);
+        let state = state_from(MATSURI_BASE);
         let some = startup::Status::for_test(true, &[false, false, true]);
-        let labels: Vec<String> = main_menu(&MATSURI, &some, &matsuri_sel)
+        let labels: Vec<String> = main_menu(&MATSURI, &some, Some(&state))
             .into_iter()
             .map(|choice| choice.label)
             .collect();
         assert_eq!(labels.len(), 6);
         assert_eq!(labels[0], "在线模式（默认，回车）");
-        assert_eq!(labels[1], "运行设置（凸分模式 · 早退 稳健）");
+        assert_eq!(labels[1], "运行设置（策略 APEX · 预警 均衡 · 预算 8192 · 线程 自动）");
         assert_eq!(labels[4], "更新与插件（联网） · 2 项可更新");
         assert_eq!(labels[5], "退出");
+    }
+
+    /// 运行设置子菜单：四项按当前生效值显示，数值项 0 带单位说明
+    #[test]
+    fn settings_entries_show_effective_values() {
+        let state = state_from(MATSURI_BASE);
+        let labels: Vec<String> = settings_entries(&MATSURI, &state)
+            .into_iter()
+            .map(|choice| choice.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "搜索策略：APEX 凸分（默认，追上限）",
+                "重开预警档位：均衡（默认）：红线 50%→25%，前期低于均值就预警，后期落到后 25% 才预警",
+                "搜索预算：8192",
+                "线程数：0（自动）",
+                "返回主菜单",
+            ]
+        );
+    }
+
+    /// 设置写入安装根覆盖层：联动键齐全、已有覆盖键保留、重新加载仍生效、默认层不动
+    #[test]
+    fn settings_writes_persist_to_install_overlay() {
+        let dir = temp_install("persist", Some("[search]\npt_favor_rate = 1.0\n"));
+        let mut state = SettingsState::load(&dir, &MATSURI).expect("运行设置应启用");
+        assert_eq!(
+            state.summary(MATSURI.online_options),
+            "策略 APEX · 预警 均衡 · 预算 8192 · 线程 自动"
+        );
+
+        let OnlineSettingKind::Choice(strategies) = &MATSURI.online_options[0].kind else {
+            panic!("第 1 项应为枚举型搜索策略");
+        };
+        let OnlineSettingKind::Choice(quit_modes) = &MATSURI.online_options[1].kind else {
+            panic!("第 2 项应为枚举型重开预警档位");
+        };
+        state.save_writes(strategies[1].writes).expect("写 D-ARC");
+        state.save_writes(quit_modes[2].writes).expect("写激进重开预警");
+        state
+            .save_writes(&[SettingEntry {
+                key: "search.search_n",
+                value: SettingValue::Int(4096),
+            }])
+            .expect("写搜索预算");
+        state
+            .save_writes(&[SettingEntry {
+                key: "search.threads",
+                value: SettingValue::Int(16),
+            }])
+            .expect("写线程数");
+        assert_eq!(
+            state.summary(MATSURI.online_options),
+            "策略 D-ARC · 预警 激进 · 预算 4096 · 线程 16"
+        );
+
+        let text = std::fs::read_to_string(dir.join("matsuri_config.toml")).expect("覆盖层应已写入");
+        let overlay: toml::Table = text.parse().expect("覆盖层应为合法 TOML");
+        assert_eq!(
+            lookup_toml(&overlay, "search.scheme").and_then(toml::Value::as_str),
+            Some("race")
+        );
+        assert_eq!(
+            lookup_toml(&overlay, "search.apex.enabled").and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            lookup_toml(&overlay, "search.darc.enabled").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            lookup_toml(&overlay, "p90.mode").and_then(toml::Value::as_str),
+            Some("aggressive")
+        );
+        assert_eq!(
+            lookup_toml(&overlay, "search.threads").and_then(toml::Value::as_integer),
+            Some(16)
+        );
+        assert_eq!(
+            lookup_toml(&overlay, "search.pt_favor_rate").and_then(toml::Value::as_float),
+            Some(1.0),
+            "覆盖层里已有的其他键应保留"
+        );
+        let base_text = std::fs::read_to_string(dir.join("data").join("matsuri_config.toml")).expect("默认层仍在");
+        assert_eq!(base_text, MATSURI_BASE, "默认层不得被启动器改写");
+
+        let again = SettingsState::load(&dir, &MATSURI).expect("模拟下次启动重新加载");
+        assert_eq!(
+            again.summary(MATSURI.online_options),
+            "策略 D-ARC · 预警 激进 · 预算 4096 · 线程 16"
+        );
+
+        state
+            .save_writes(&[SettingEntry {
+                key: "search.threads",
+                value: SettingValue::Int(0),
+            }])
+            .expect("线程改回自动");
+        assert!(state.summary(MATSURI.online_options).contains("线程 自动"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 无运行设置（ONSEN）或覆盖层文件缺失时：入口隐藏 / 显示默认值
+    #[test]
+    fn settings_disabled_or_missing_overlay() {
+        let dir = temp_install("missing", None);
+        assert!(
+            SettingsState::load(&dir, &ONSEN).is_none(),
+            "online_options 为空时隐藏入口"
+        );
+        let state = SettingsState::load(&dir, &MATSURI).expect("覆盖层缺失仍显示默认值");
+        assert_eq!(
+            state.summary(MATSURI.online_options),
+            "策略 APEX · 预警 均衡 · 预算 8192 · 线程 自动"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 更新子菜单只在对应频道待更新时追加后缀，标签来自频道表
@@ -744,11 +1079,12 @@ mod tests {
     #[test]
     fn menu_keys() {
         let up = startup::Status::for_test(false, &[false; 3]);
-        let onsen_main = main_menu(&ONSEN, &up, &OnlineSelection::new(ONSEN.online_options));
+        let onsen_main = main_menu(&ONSEN, &up, None);
         let onsen_keys: Vec<&str> = onsen_main.iter().map(|choice| choice.key.as_str()).collect();
         assert_eq!(onsen_keys, ["1", "2", "3", "4", "0"]);
 
-        let matsuri_main = main_menu(&MATSURI, &up, &OnlineSelection::new(MATSURI.online_options));
+        let state = state_from(MATSURI_BASE);
+        let matsuri_main = main_menu(&MATSURI, &up, Some(&state));
         let matsuri_keys: Vec<&str> = matsuri_main.iter().map(|choice| choice.key.as_str()).collect();
         assert_eq!(matsuri_keys, ["1", "2", "3", "4", "5", "0"]);
 

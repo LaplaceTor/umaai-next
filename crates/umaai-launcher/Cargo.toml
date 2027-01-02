@@ -9,6 +9,7 @@ edition.workspace = true
 
 [dependencies]
 inquire.workspace = true
+toml.workspace = true
 umaai-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -83,6 +83,7 @@ const CONFIG: LauncherConfig = LauncherConfig {
         temp_dir: "program",
     },
     online_options: &[],
+    settings_file: "",
 };
 
 fn main() -> ExitCode {

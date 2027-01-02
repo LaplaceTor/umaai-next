@@ -52,7 +52,7 @@ scenario-launcher ──────────────────┴─�
 
 ### `crates/scenario-launcher`（发布启动器薄壳，bin `scenario-ai`）
 
-- `main.rs`：只声明 `LauncherConfig` 常量（品牌 / exe 名 / 目录布局 / 帧契约 / 自检参数 / 更新源 / 频道表 / 程序文件表）并调用 `umaai_launcher::run`；菜单、通道自检、数据更新、整包程序更新与验签都在引擎。
+- `main.rs`：只声明 `LauncherConfig` 常量（品牌 / exe 名 / 目录布局 / 帧契约 / 自检参数 / 更新源 / 频道表 / 程序文件表 / 运行设置表与覆盖层文件名）并调用 `umaai_launcher::run`；菜单、通道自检、运行设置写覆盖层、数据更新、整包程序更新与验签都在引擎。
 
 ## 4. 常见改动快速定位
 
